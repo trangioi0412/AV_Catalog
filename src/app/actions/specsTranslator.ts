@@ -2,6 +2,7 @@
 
 import { requireUser } from "@/lib/auth/guard";
 import { getActiveBrands, getAllProducts, updateCmsProductFields } from "@/lib/services/wixCms";
+import { DEFAULT_SPEC_FIELD, SPEC_FIELDS, isSpecFieldKey, type SpecFieldKey } from "@/lib/utils/specFields";
 
 /**
  * How Technical Specifications is currently stored on a CMS item:
@@ -11,15 +12,20 @@ import { getActiveBrands, getAllProducts, updateCmsProductFields } from "@/lib/s
  */
 export type SpecsStorageFormat = "array" | "text" | "empty";
 
+export interface StoredSpecs {
+  format: SpecsStorageFormat;
+  /** Raw value as stored on CMS — string for "text", array/object for "array", null for "empty". */
+  raw: unknown;
+}
+
 export interface CmsSpecsProduct {
   cmsItemId: string;
   Product: string;
   Title: string;
   Category: string;
   Brand: string;
-  format: SpecsStorageFormat;
-  /** Raw value as stored on CMS — string for "text", array/object for "array", null for "empty". */
-  rawSpecs: unknown;
+  /** Every spec field of SPEC_FIELDS, so the page can switch field without reloading. */
+  specs: Record<SpecFieldKey, StoredSpecs>;
 }
 
 function pick(obj: Record<string, unknown>, ...keys: string[]): string {
@@ -55,16 +61,20 @@ export async function pullCmsSpecsAction(): Promise<
 
     const result: CmsSpecsProduct[] = products.map((product) => {
       const raw = product as unknown as Record<string, unknown>;
-      const rawSpecs = raw.TechnicalSpecifications ?? raw.technicalSpecifications ?? null;
       const rawBrand = pick(raw, "Brand", "brand");
+      const specs = {} as Record<SpecFieldKey, StoredSpecs>;
+      for (const { key } of SPEC_FIELDS) {
+        // CMS keys are camelCase; older rows may carry the PascalCase variant.
+        const value = raw[key] ?? raw[key.charAt(0).toUpperCase() + key.slice(1)] ?? null;
+        specs[key] = { format: detectFormat(value), raw: value };
+      }
       return {
         cmsItemId: typeof raw._id === "string" ? raw._id : "",
         Product: pick(raw, "Product", "product"),
         Title: pick(raw, "Title", "title"),
         Category: pick(raw, "Category", "category"),
         Brand: brandNameById.get(rawBrand) || rawBrand,
-        format: detectFormat(rawSpecs),
-        rawSpecs,
+        specs,
       };
     });
 
@@ -84,11 +94,16 @@ export async function pullCmsSpecsAction(): Promise<
 export async function uploadCmsSpecsAction(
   itemId: string,
   target: "array" | "text",
-  value: string
+  value: string,
+  field: SpecFieldKey = DEFAULT_SPEC_FIELD
 ): Promise<{ success: boolean; error?: string }> {
   await requireUser("editor");
   if (!itemId.trim()) {
     return { success: false, error: "Thiếu cmsItemId của sản phẩm." };
+  }
+  // Server action input comes from the client: only the known spec fields may be written.
+  if (!isSpecFieldKey(field)) {
+    return { success: false, error: `Field không hợp lệ: ${String(field)}` };
   }
 
   let specsValue: string | unknown[] = value;
@@ -107,7 +122,8 @@ export async function uploadCmsSpecsAction(
   }
 
   try {
-    const result = await updateCmsProductFields("", { TechnicalSpecifications: specsValue }, { itemId });
+    const fields = field === "specEN" ? { specEN: specsValue } : { TechnicalSpecifications: specsValue };
+    const result = await updateCmsProductFields("", fields, { itemId });
     return { success: result.success, error: result.error };
   } catch (err) {
     console.error("[uploadCmsSpecsAction] Failed:", err);

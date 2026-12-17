@@ -51,6 +51,7 @@ import {
   ChevronDown,
   CloudUpload,
   Filter,
+  Image as ImageIcon,
   Loader2,
   RefreshCw,
   Search,
@@ -58,6 +59,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
+import { ImagePickerDialog } from "./ImagePickerDialog";
 
 interface BrandWithNewProducts {
   tab: string;
@@ -74,6 +76,7 @@ interface NewProductRow {
   item: string;
   category: string;
   imageCount: number;
+  images: string[];
   hasSpecs: boolean;
   hasOverview: boolean;
 }
@@ -168,6 +171,11 @@ export function NewProductUpload() {
   const [avFilter, setAvFilter] = useState<AvFilter>("all");
   const [checkingAv, setCheckingAv] = useState(false);
   const [avProgress, setAvProgress] = useState({ done: 0, total: 0 });
+  // Images picked per row key (main first); a row without an entry uploads all its images.
+  const [imagePicks, setImagePicks] = useState<Map<string, string[]>>(
+    new Map(),
+  );
+  const [pickerRow, setPickerRow] = useState<NewProductRow | null>(null);
 
   const fetchBrands = useCallback(
     () =>
@@ -529,6 +537,7 @@ export function NewProductUpload() {
             cmsBrandId,
             mediaFolder,
             rows: [{ rowNumber: r.rowNumber, key: r.key }],
+            ...(imagePicks.has(r.key) ? { images: imagePicks.get(r.key) } : {}),
           });
           res = data.results[0];
         } catch (err) {
@@ -604,6 +613,7 @@ export function NewProductUpload() {
               setKeepCategories(new Set());
               setAvResults(new Map());
               setAvFilter("all");
+              setImagePicks(new Map());
               void load(v);
             }}
             disabled={loadingBrands || busy || brands.length === 0}
@@ -984,8 +994,24 @@ export function NewProductUpload() {
                           })()}
                         </td>
                         <td className="p-3 text-xs text-muted-foreground whitespace-nowrap">
-                          {r.imageCount} ảnh · {r.hasSpecs ? "có" : "thiếu"}{" "}
-                          thông số · {r.hasOverview ? "có" : "thiếu"} mô tả
+                          {r.imageCount > 0 ? (
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 underline-offset-2 hover:underline hover:text-foreground disabled:pointer-events-none"
+                              onClick={() => setPickerRow(r)}
+                              disabled={uploading}
+                              title="Chọn ảnh upload lên CMS"
+                            >
+                              <ImageIcon className="w-3.5 h-3.5" />
+                              {imagePicks.has(r.key)
+                                ? `${imagePicks.get(r.key)!.length}/${r.imageCount} ảnh đã chọn`
+                                : `${r.imageCount} ảnh`}
+                            </button>
+                          ) : (
+                            "0 ảnh"
+                          )}{" "}
+                          · {r.hasSpecs ? "có" : "thiếu"} thông số ·{" "}
+                          {r.hasOverview ? "có" : "thiếu"} mô tả
                         </td>
                         <td className="p-2">
                           <Button
@@ -1032,6 +1058,21 @@ export function NewProductUpload() {
             </div>
           )}
         </>
+      )}
+
+      {pickerRow && (
+        <ImagePickerDialog
+          key={pickerRow.key}
+          title={pickerRow.title || pickerRow.item}
+          images={pickerRow.images}
+          picked={imagePicks.get(pickerRow.key)}
+          onClose={() => setPickerRow(null)}
+          onSave={(picked) => {
+            const key = pickerRow.key;
+            setImagePicks((prev) => new Map(prev).set(key, picked));
+            setPickerRow(null);
+          }}
+        />
       )}
 
       <AlertDialog

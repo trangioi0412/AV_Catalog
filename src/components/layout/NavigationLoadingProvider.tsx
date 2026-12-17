@@ -12,7 +12,6 @@ const routeLabels: Record<string, string> = {
   "/admin/manufacturer-sync": "Đồng bộ NSX",
   "/admin/discovery":        "Upload sản phẩm mới lên CMS",
   "/admin/new-brands":       "Brand mới",
-  "/admin/scanner":          "Quét thủ công",
   "/admin/image-sync":       "Đồng bộ hình ảnh",
   "/admin/tools/wix-translation-sync": "Wix Translation Sync",
 };

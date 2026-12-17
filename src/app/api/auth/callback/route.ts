@@ -2,7 +2,7 @@
  * /api/auth/callback — end of the Portal SSO round trip.
  *
  * The portal POSTs a form { token, next } here. A valid token is swapped for
- * this site's own 8-hour `catalog_session` cookie; an invalid or expired one
+ * this site's own 400-day `catalog_session` cookie; an invalid or expired one
  * gets a friendly 401 page with a "sign in again" button. A valid token whose
  * user has no av-catalog role gets a 403 page instead of a session: the proxy
  * would reject that session and send them back to the portal, which posts

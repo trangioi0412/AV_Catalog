@@ -1,42 +1,36 @@
 import React from "react";
+import Link from "next/link";
+import {
+  Clock,
+  RefreshCw,
+  ChevronRight,
+  LayoutDashboard,
+  GitCompare,
+  ImageIcon,
+  FileText,
+  Building2,
+  Package,
+  Inbox,
+  CheckCircle2,
+  XCircle,
+  Ban,
+  Sparkles,
+  type LucideIcon,
+} from "lucide-react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { getDashboardStatsAction, refreshDashboardStatsAction } from "@/app/actions/discovery";
-import { 
-  Building2, 
-  Clock, 
-  AlertCircle,
-  RefreshCw,
-  Languages,
-  ChevronRight,
-  LayoutDashboard,
-  Upload,
-  FileText,
-  GitCompare,
-  Sparkles,
-  HardDrive,
-  Bot,
-} from "lucide-react";
-import Link from "next/link";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { CmsProductsPopupTrigger } from "@/components/data/CmsProductsPopupTrigger";
 import { ImageSearchToggle } from "@/components/data/ImageSearchToggle";
 import { requireUser } from "@/lib/auth/guard";
 import { listSheetBrandsVsCms, type SheetBrandStatus } from "@/lib/services/dataCrawlerNewBrands";
+import { getContentCounts } from "@/lib/services/wixContent";
+import { CONTENT_MODULES, contentModuleHref } from "@/config/contentModules";
+import { cn } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
-
-const QUICK_LINKS = [
-  { href: "/admin/excel-upload", icon: Upload, label: "Tải lên Catalog Excel", desc: "Kiểm tra, sửa và đẩy file catalog lên CMS" },
-  { href: "/admin/catalog-upload", icon: FileText, label: "Catalog PDF", desc: "Upload tài liệu PDF & dữ liệu hãng (Excel)" },
-  { href: "/admin/manufacturer-sync", icon: RefreshCw, label: "Đồng bộ NSX", desc: "Crawl catalog nhà sản xuất vào Google Sheet" },
-  { href: "/admin/discovery", icon: GitCompare, label: "Upload SP mới lên CMS", desc: "Sản phẩm trên Excel chưa có trên web" },
-  { href: "/admin/new-brands", icon: Sparkles, label: "Brand mới", desc: "Hãng chưa có trên CMS, tải logo" },
-  { href: "/admin/tools/cms-ai-review", icon: Bot, label: "AI Kiểm Tra CMS", desc: "Rà soát chất lượng dữ liệu CMS" },
-  { href: "/admin/media", icon: HardDrive, label: "Quản lý Media", desc: "File trên Wix Media Manager" },
-];
 
 /** Google Sheet + Wix reads can fail independently of the CMS stats. */
 async function loadSheetBrands(): Promise<SheetBrandStatus[] | null> {
@@ -48,406 +42,330 @@ async function loadSheetBrands(): Promise<SheetBrandStatus[] | null> {
   }
 }
 
+const dateFmt = new Intl.DateTimeFormat("vi-VN", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "Asia/Ho_Chi_Minh",
+});
+
+function formatDate(iso: string): string {
+  if (!iso) return "Chưa có";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : dateFmt.format(d);
+}
+
+function pct(part: number, total: number): number {
+  return total > 0 ? Math.round((part / total) * 100) : 0;
+}
+
+// ─── Building blocks ───────────────────────────────────────────────────────
+
+function SectionTitle({ id, children, action }: { id?: string; children: React.ReactNode; action?: React.ReactNode }) {
+  return (
+    <div className="mb-3 flex items-center justify-between gap-3">
+      <h2 id={id} className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+        {children}
+      </h2>
+      {action}
+    </div>
+  );
+}
+
+function Panel({ className, children }: { className?: string; children: React.ReactNode }) {
+  return <div className={cn("rounded-xl border border-border bg-card p-5 shadow-xs", className)}>{children}</div>;
+}
+
+/** Coverage tile: big number, share of total and a bar. */
+function CoverageTile({
+  icon: Icon,
+  label,
+  value,
+  total,
+  missingLabel,
+  children,
+}: {
+  icon: LucideIcon;
+  label: string;
+  value: number;
+  total: number;
+  missingLabel: string;
+  children?: React.ReactNode;
+}) {
+  const p = pct(value, total);
+  return (
+    <Panel className="flex flex-col gap-4">
+      <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+        <Icon className="size-4 text-primary" aria-hidden="true" />
+        {label}
+      </div>
+      <div>
+        <div className="flex items-baseline gap-2">
+          <span className="text-3xl font-bold tabular-nums">{value.toLocaleString("vi-VN")}</span>
+          <span className="text-sm text-muted-foreground">/ {total.toLocaleString("vi-VN")}</span>
+          <span className="ml-auto text-sm font-semibold tabular-nums text-primary">{p}%</span>
+        </div>
+        <div
+          className="mt-3 h-2 overflow-hidden rounded-full bg-muted"
+          role="progressbar"
+          aria-valuenow={p}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label={`${label}: ${p}%`}
+        >
+          <div className="h-full rounded-full bg-primary" style={{ width: `${p}%` }} />
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          {missingLabel}:{" "}
+          <span className="font-semibold text-amber-700 dark:text-amber-400">{(total - value).toLocaleString("vi-VN")}</span>
+        </p>
+      </div>
+      {children && <div className="mt-auto flex flex-wrap gap-2 border-t border-border pt-4">{children}</div>}
+    </Panel>
+  );
+}
+
+function MiniStat({
+  icon: Icon,
+  label,
+  value,
+  hint,
+  tone,
+}: {
+  icon: LucideIcon;
+  label: string;
+  value: number;
+  hint: string;
+  tone: string;
+}) {
+  return (
+    <div className="flex items-start gap-3 rounded-lg border border-border bg-background p-4">
+      <div className={cn("flex size-9 shrink-0 items-center justify-center rounded-lg", tone)}>
+        <Icon className="size-4" aria-hidden="true" />
+      </div>
+      <div className="min-w-0">
+        <p className="text-xs font-medium text-muted-foreground">{label}</p>
+        <p className="text-xl font-bold tabular-nums">{value.toLocaleString("vi-VN")}</p>
+        <p className="truncate text-xs text-muted-foreground">{hint}</p>
+      </div>
+    </div>
+  );
+}
+
+// ─── Page ──────────────────────────────────────────────────────────────────
+
 export default async function OverviewDashboardPage() {
   await requireUser("viewer");
   // Product/brand lists are not fetched here: the CMS popups load them on
   // demand (getCmsPopupDataAction), keeping them out of the page payload.
-  const [stats, sheetBrands] = await Promise.all([getDashboardStatsAction(), loadSheetBrands()]);
+  const [stats, sheetBrands, counts] = await Promise.all([
+    getDashboardStatsAction(),
+    loadSheetBrands(),
+    getContentCounts(),
+  ]);
   const newBrands = sheetBrands?.filter((b) => !b.inCms) ?? [];
   const sheetProductCount = sheetBrands?.reduce((n, b) => n + b.productCount, 0) ?? 0;
+  const docsCount = stats.productsWithDocumentsCount ?? 0;
 
   async function handleRefresh() {
     "use server";
     await refreshDashboardStatsAction();
   }
 
-  // Format date helper
-  const formatDate = (isoString: string) => {
-    if (!isoString) return "Never";
-    try {
-      const date = new Date(isoString);
-      return date.toLocaleString("en-US", {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-    } catch {
-      return isoString;
-    }
-  };
-
   return (
     <DashboardLayout>
-      <div className="space-y-8">
-        {/* Header */}
-        <PageHeader
-          title="Tổng quan"
-          description="Trạng thái Wix CMS, dữ liệu DataCrawler trên Google Sheet và lối tắt tới các chức năng chính."
-          icon={<LayoutDashboard className="w-5 h-5" />}
-          actions={
-            <form action={handleRefresh}>
-              <Button type="submit" variant="outline" className="gap-2 shadow-sm">
-                <RefreshCw className="w-4 h-4" />
-                Làm mới số liệu
-              </Button>
-            </form>
-          }
-        />
+      <PageHeader
+        title="Tổng quan"
+        description="Nội dung website AVS-TEK trên Wix và tình trạng dữ liệu sản phẩm."
+        icon={<LayoutDashboard className="size-5" />}
+        actions={
+          <form action={handleRefresh}>
+            <Button type="submit" variant="outline" className="gap-2">
+              <RefreshCw className="size-4" aria-hidden="true" />
+              Làm mới số liệu
+            </Button>
+          </form>
+        }
+      />
 
-        {/* Quick access */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-          {QUICK_LINKS.map((l) => (
-            <Link
-              key={l.href}
-              href={l.href}
-              className="group flex items-start gap-3 rounded-xl border border-border/60 bg-card p-4 card-hover"
-            >
-              <div className="p-2.5 bg-primary/10 rounded-lg text-primary shrink-0">
-                <l.icon className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold flex items-center gap-1">
-                  {l.label}
-                  <ChevronRight className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 transition-opacity" />
-                </p>
-                <p className="text-xs text-muted-foreground mt-0.5">{l.desc}</p>
-              </div>
-            </Link>
-          ))}
+      {/* ── Website content areas ─────────────────────────────────────── */}
+      <section aria-labelledby="modules-heading">
+        <SectionTitle id="modules-heading">Nội dung website</SectionTitle>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+          {CONTENT_MODULES.map((m) => {
+            const count = counts[m.key];
+            const soon = m.status === "soon";
+            return (
+              <Link
+                key={m.key}
+                href={contentModuleHref(m.key)}
+                className={cn(
+                  "group flex cursor-pointer flex-col gap-3 rounded-xl border border-border bg-card p-4 shadow-xs transition-[border-color,box-shadow] duration-200 hover:border-primary/40 hover:shadow-md hover:shadow-primary/5",
+                  soon && "border-dashed bg-card/60"
+                )}
+              >
+                <div className="flex items-center justify-between">
+                  <div
+                    className={cn(
+                      "flex size-9 items-center justify-center rounded-lg",
+                      soon ? "bg-muted text-muted-foreground" : "bg-primary/10 text-primary"
+                    )}
+                  >
+                    <m.icon className="size-[18px]" aria-hidden="true" />
+                  </div>
+                  {soon ? (
+                    <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">Sắp có</span>
+                  ) : (
+                    <ChevronRight
+                      className="size-4 text-muted-foreground transition-colors duration-150 group-hover:text-primary"
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+                <div>
+                  <p className="text-2xl font-bold tabular-nums">{count == null ? "—" : count.toLocaleString("vi-VN")}</p>
+                  <p className="text-sm font-medium text-muted-foreground">{m.label}</p>
+                </div>
+              </Link>
+            );
+          })}
         </div>
+      </section>
 
-        {/* DataCrawler (Google Sheet) vs CMS */}
-        <div>
-          <h2 className="text-base font-bold mb-4 flex items-center gap-2">
-            <GitCompare className="w-4 h-4 text-primary" />
-            DataCrawler · Excel so với CMS
-          </h2>
-          {sheetBrands === null ? (
-            <Card className="border-border/60">
-              <CardContent className="p-5 text-sm text-muted-foreground">
-                Không đọc được Google Sheet hoặc Wix brand. Xem log server.
-              </CardContent>
-            </Card>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <Card className="border-border/60 border-l-4 border-l-primary card-hover">
-                <CardHeader className="pb-2">
-                  <CardDescription className="text-xs font-bold uppercase tracking-wider">Hãng trên Excel</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="text-3xl font-extrabold">{sheetBrands.length.toLocaleString()}</div>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    {sheetProductCount.toLocaleString()} sản phẩm đã crawl
-                  </p>
-                </CardContent>
-              </Card>
-              <Card className="border-border/60 border-l-4 border-l-blue-500 card-hover">
-                <CardHeader className="pb-2">
-                  <CardDescription className="text-xs font-bold text-primary uppercase tracking-wider">
-                    Hãng mới (chưa có trên CMS)
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="text-3xl font-extrabold text-primary">{newBrands.length}</div>
-                  <p className="text-xs text-muted-foreground mt-1 truncate" title={newBrands.map((b) => b.brandName).join(", ")}>
-                    {newBrands.length ? newBrands.map((b) => b.brandName).join(", ") : "Mọi hãng đã có trên CMS"}
-                  </p>
-                  <Button size="sm" variant="outline" asChild className="h-7 text-xs gap-1 mt-3">
-                    <Link href="/admin/new-brands">
-                      Brand mới <ChevronRight className="w-3 h-3" />
-                    </Link>
-                  </Button>
-                </CardContent>
-              </Card>
-              <Card className="border-border/60 border-l-4 border-l-amber-500 card-hover">
-                <CardHeader className="pb-2">
-                  <CardDescription className="text-xs font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider">
-                    Sản phẩm mới
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <p className="text-sm text-muted-foreground">
-                    Lọc sản phẩm trên Google Sheet chưa có trên Wix CMS theo từng hãng và upload lên web.
-                  </p>
-                  <Button size="sm" variant="outline" asChild className="h-7 text-xs gap-1 mt-3">
-                    <Link href="/admin/discovery">
-                      Upload SP mới lên CMS <ChevronRight className="w-3 h-3" />
-                    </Link>
-                  </Button>
-                </CardContent>
-              </Card>
+      {/* ── Product data health ───────────────────────────────────────── */}
+      <section aria-labelledby="health-heading">
+        <SectionTitle id="health-heading">Chất lượng dữ liệu sản phẩm</SectionTitle>
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <Panel className="flex flex-col gap-4">
+            <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+              <Package className="size-4 text-primary" aria-hidden="true" />
+              Sản phẩm &amp; brand trên CMS
             </div>
-          )}
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <p className="text-3xl font-bold tabular-nums">{stats.totalProducts.toLocaleString("vi-VN")}</p>
+                <p className="text-xs text-muted-foreground">sản phẩm</p>
+              </div>
+              <div>
+                <p className="text-3xl font-bold tabular-nums">{stats.totalBrands.toLocaleString("vi-VN")}</p>
+                <p className="text-xs text-muted-foreground">brand</p>
+              </div>
+            </div>
+            <div className="mt-auto flex flex-wrap gap-2 border-t border-border pt-4">
+              <CmsProductsPopupTrigger />
+            </div>
+          </Panel>
+
+          <CoverageTile
+            icon={ImageIcon}
+            label="Sản phẩm có hình ảnh"
+            value={stats.productsWithImagesCount}
+            total={stats.totalProducts}
+            missingLabel="Chưa có ảnh"
+          >
+            <CmsProductsPopupTrigger showOnlyWithImages triggerLabel="Đã có ảnh" />
+            <CmsProductsPopupTrigger showOnlyNoImages triggerLabel="Thiếu ảnh" />
+          </CoverageTile>
+
+          <CoverageTile
+            icon={FileText}
+            label="Sản phẩm có tài liệu"
+            value={docsCount}
+            total={stats.totalProducts}
+            missingLabel="Chưa có tài liệu"
+          >
+            <CmsProductsPopupTrigger showOnlyWithDocuments triggerLabel="Đã có tài liệu" />
+            <CmsProductsPopupTrigger showOnlyNoDocuments triggerLabel="Thiếu tài liệu" />
+          </CoverageTile>
         </div>
+      </section>
 
-        {/* Timestamps & Actions */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <Card className="border-border/60 bg-card card-hover">
-            <CardContent className="flex items-center gap-4 p-5">
-              <div className="p-3 bg-amber-500/10 rounded-xl text-amber-500 shrink-0">
-                <Clock className="w-5 h-5" />
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground uppercase font-bold tracking-wider">
-                  Last Automated Scan
-                </p>
-                <p className="text-base font-bold mt-0.5">{formatDate(stats.lastScan)}</p>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="border-border/60 bg-card card-hover">
-            <CardContent className="flex items-center gap-4 p-5">
-              <div className="p-3 bg-emerald-500/10 rounded-xl text-emerald-500 shrink-0">
-                <RefreshCw className="w-5 h-5" />
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground uppercase font-bold tracking-wider">
-                  Last CMS Sync (Approval)
-                </p>
-                <p className="text-base font-bold mt-0.5">{formatDate(stats.lastSync)}</p>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="border-border/60 bg-card card-hover flex flex-col justify-between">
-            <CardContent className="flex items-center gap-4 p-5 flex-1">
-              <div className="p-3 bg-primary/10 rounded-xl text-primary shrink-0">
-                <Languages className="w-5 h-5" />
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground uppercase font-bold tracking-wider">
-                  Specs Translation Pipeline
-                </p>
-                <p className="text-xs text-muted-foreground mt-1">
-                  Batch convert product specs for localization.
-                </p>
-              </div>
-            </CardContent>
-            <div className="px-5 pb-4 pt-0 flex justify-end">
-              <Button size="sm" variant="outline" asChild className="h-7 text-xs gap-1 shadow-sm">
-                <Link href="/admin/specs-translator">
-                  Open Translator
-                  <ChevronRight className="w-3 h-3" />
+      {/* ── DataCrawler pipeline + activity ───────────────────────────── */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        <section aria-labelledby="pipeline-heading" className="xl:col-span-2">
+          <SectionTitle
+            id="pipeline-heading"
+            action={
+              <Button variant="link" size="sm" asChild className="h-auto p-0">
+                <Link href="/admin/discovery">
+                  Upload SP mới <ChevronRight className="size-3.5" aria-hidden="true" />
                 </Link>
               </Button>
+            }
+          >
+            DataCrawler · Excel so với CMS
+          </SectionTitle>
+          <Panel className="space-y-5">
+            {sheetBrands === null ? (
+              <p className="text-sm text-muted-foreground">Không đọc được Google Sheet hoặc Wix brand. Xem log server.</p>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <MiniStat
+                  icon={Building2}
+                  label="Hãng trên Excel"
+                  value={sheetBrands.length}
+                  hint={`${sheetProductCount.toLocaleString("vi-VN")} sản phẩm đã crawl`}
+                  tone="bg-primary/10 text-primary"
+                />
+                <Link
+                  href="/admin/new-brands"
+                  className="group flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-background p-4 transition-colors duration-150 hover:border-primary/40"
+                >
+                  <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400">
+                    <Sparkles className="size-4" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-medium text-muted-foreground">Hãng mới (chưa có trên CMS)</p>
+                    <p className="text-xl font-bold tabular-nums">{newBrands.length}</p>
+                    <p className="truncate text-xs text-muted-foreground" title={newBrands.map((b) => b.brandName).join(", ")}>
+                      {newBrands.length ? newBrands.map((b) => b.brandName).join(", ") : "Mọi hãng đã có trên CMS"}
+                    </p>
+                  </div>
+                  <ChevronRight className="size-4 self-center text-muted-foreground group-hover:text-primary" aria-hidden="true" />
+                </Link>
+              </div>
+            )}
+
+            <div>
+              <p className="mb-2 text-xs font-semibold text-muted-foreground">Hàng đợi Product_New (quét Discovery)</p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <MiniStat icon={Inbox} label="Chờ duyệt" value={stats.pendingCount} hint="Trong sheet Product_New" tone="bg-primary/10 text-primary" />
+                <MiniStat icon={CheckCircle2} label="Đã duyệt" value={stats.approvedCount} hint="Đã đồng bộ lên CMS" tone="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" />
+                <MiniStat icon={XCircle} label="Từ chối" value={stats.rejectedCount} hint="Chuyển sang Product_Delete" tone="bg-red-500/10 text-red-700 dark:text-red-400" />
+                <MiniStat icon={Ban} label="Danh sách chặn" value={stats.deletedProductCount} hint="Tổng dòng Product_Delete" tone="bg-muted text-muted-foreground" />
+              </div>
             </div>
-          </Card>
-        </div>
+          </Panel>
+        </section>
 
-        {/* AI Image Search Toggle */}
-        <ImageSearchToggle initialEnabled={!!stats.isImageSearchEnabled} />
-
-        {/* CMS Stats Section */}
-        <div>
-          <h2 className="text-base font-bold mb-4 flex items-center gap-2">
-            <Building2 className="w-4 h-4 text-primary" />
-            Wix Studio CMS Master Data
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Card className="bg-card border-border/60 card-hover border-l-4 border-l-primary flex flex-col justify-between">
-              <div>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
-                    Total Active Brands
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-4xl font-extrabold">{stats.totalBrands.toLocaleString()}</span>
-                    <span className="text-sm text-muted-foreground">registered in Wix CMS</span>
-                  </div>
-                </CardContent>
-              </div>
-              <CardContent className="pt-3 pb-4 border-t border-border/40">
-                <span className="text-xs text-muted-foreground">Đồng bộ trực tiếp từ Wix CMS</span>
-              </CardContent>
-            </Card>
-
-            <Card className="bg-card border-border/60 card-hover border-l-4 border-l-primary flex flex-col justify-between">
-              <div>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
-                    Total Synced Products
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-4xl font-extrabold">{stats.totalProducts.toLocaleString()}</span>
-                    <span className="text-sm text-muted-foreground">stored in Wix Products</span>
-                  </div>
-                </CardContent>
-              </div>
-              <CardContent className="pt-3 pb-4 flex justify-end border-t border-border/40">
-                <CmsProductsPopupTrigger />
-              </CardContent>
-            </Card>
-
-            <Card className="bg-card border-border/60 card-hover border-l-4 border-l-primary flex flex-col justify-between">
-              <div>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
-                    Products with Images
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-4xl font-extrabold text-emerald-600 dark:text-emerald-400">
-                      {stats.productsWithImagesCount.toLocaleString()}
-                    </span>
-                    <span className="text-sm text-muted-foreground">
-                      / {stats.totalProducts.toLocaleString()} items
-                    </span>
-                    <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-500 ml-2">
-                      {stats.totalProducts > 0
-                        ? Math.round((stats.productsWithImagesCount / stats.totalProducts) * 100)
-                        : 0}%
-                    </span>
-                  </div>
-                </CardContent>
-              </div>
-              <CardContent className="pt-3 pb-4 flex flex-col gap-2 border-t border-border/40">
-                <span className="text-xs text-muted-foreground font-medium">
-                  Chưa có ảnh: <span className="font-bold text-amber-600 dark:text-amber-400">{(stats.totalProducts - stats.productsWithImagesCount).toLocaleString()}</span>
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  <CmsProductsPopupTrigger
-                    showOnlyWithImages={true}
-                    triggerLabel="Đã có ảnh"
-                  />
-                  <CmsProductsPopupTrigger
-                    showOnlyNoImages={true}
-                    triggerLabel="Thiếu ảnh"
-                  />
+        <section aria-labelledby="activity-heading">
+          <SectionTitle id="activity-heading">Hoạt động gần đây</SectionTitle>
+          <div className="space-y-4">
+            <Panel className="space-y-4">
+              <div className="flex items-center gap-3">
+                <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400">
+                  <Clock className="size-4" aria-hidden="true" />
                 </div>
-              </CardContent>
-            </Card>
-
-            {/* Products with Documents Card */}
-            <Card className="bg-card border-border/60 card-hover border-l-4 border-l-blue-500 flex flex-col justify-between">
-              <div>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
-                    Products with Documents
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-4xl font-extrabold text-primary">
-                      {(stats.productsWithDocumentsCount ?? 0).toLocaleString()}
-                    </span>
-                    <span className="text-sm text-muted-foreground">
-                      / {stats.totalProducts.toLocaleString()} items
-                    </span>
-                    <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-primary/10 text-primary ml-2">
-                      {stats.totalProducts > 0
-                        ? Math.round(((stats.productsWithDocumentsCount ?? 0) / stats.totalProducts) * 100)
-                        : 0}%
-                    </span>
-                  </div>
-                </CardContent>
-              </div>
-              <CardContent className="pt-3 pb-4 flex flex-col gap-2 border-t border-border/40">
-                <span className="text-xs text-muted-foreground font-medium">
-                  Chưa có tài liệu: <span className="font-bold text-amber-600 dark:text-amber-400">{(stats.totalProducts - (stats.productsWithDocumentsCount ?? 0)).toLocaleString()}</span>
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  <CmsProductsPopupTrigger
-                    showOnlyWithDocuments={true}
-                    triggerLabel="Đã có tài liệu"
-                  />
-                  <CmsProductsPopupTrigger
-                    showOnlyNoDocuments={true}
-                    triggerLabel="Thiếu tài liệu"
-                  />
+                <div>
+                  <p className="text-xs font-medium text-muted-foreground">Lần quét tự động gần nhất</p>
+                  <p className="text-sm font-semibold">{formatDate(stats.lastScan)}</p>
                 </div>
-              </CardContent>
-            </Card>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
+                  <GitCompare className="size-4" aria-hidden="true" />
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-muted-foreground">Lần đồng bộ CMS gần nhất (duyệt)</p>
+                  <p className="text-sm font-semibold">{formatDate(stats.lastSync)}</p>
+                </div>
+              </div>
+            </Panel>
+            <ImageSearchToggle initialEnabled={!!stats.isImageSearchEnabled} />
           </div>
-        </div>
-
-        {/* Discovery & Queue Stats Section */}
-        <div>
-          <h2 className="text-base font-bold mb-4 flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-primary" />
-            Hàng đợi Product_New (quét Discovery)
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-
-            {/* Pending Approval */}
-            <Card className="border-border/60 border-l-4 border-l-blue-500 card-hover">
-              <CardHeader className="pb-2">
-                <CardDescription className="text-xs font-bold text-primary uppercase tracking-wider">
-                  Pending Approval
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-extrabold text-primary">
-                  {stats.pendingCount.toLocaleString()}
-                </div>
-                <p className="text-xs text-muted-foreground mt-1">
-                  Products in Product_New sheet
-                </p>
-              </CardContent>
-            </Card>
-
-            {/* Approved */}
-            <Card className="border-border/60 border-l-4 border-l-emerald-500 card-hover">
-              <CardHeader className="pb-2">
-                <CardDescription className="text-xs font-bold text-emerald-500 uppercase tracking-wider">
-                  Approved Count
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-extrabold text-emerald-600 dark:text-emerald-400">
-                  {stats.approvedCount.toLocaleString()}
-                </div>
-                <p className="text-xs text-muted-foreground mt-1">
-                  Successfully synced to Wix CMS
-                </p>
-              </CardContent>
-            </Card>
-
-            {/* Rejected */}
-            <Card className="border-border/60 border-l-4 border-l-red-500 card-hover">
-              <CardHeader className="pb-2">
-                <CardDescription className="text-xs font-bold text-red-500 uppercase tracking-wider">
-                  Rejected Count
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-extrabold text-red-600 dark:text-red-400">
-                  {stats.rejectedCount.toLocaleString()}
-                </div>
-                <p className="text-xs text-muted-foreground mt-1">
-                  Moved to Product_Delete list
-                </p>
-              </CardContent>
-            </Card>
-
-            {/* Blacklist Total */}
-            <Card className="border-border/60 border-l-4 border-l-slate-400 card-hover">
-              <CardHeader className="pb-2">
-                <CardDescription className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
-                  Blacklisted Total
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-extrabold text-muted-foreground dark:text-muted-foreground">
-                  {stats.deletedProductCount.toLocaleString()}
-                </div>
-                <p className="text-xs text-muted-foreground mt-1">
-                  Total rows in Product_Delete sheet
-                </p>
-              </CardContent>
-            </Card>
-
-          </div>
-        </div>
-
+        </section>
       </div>
     </DashboardLayout>
   );

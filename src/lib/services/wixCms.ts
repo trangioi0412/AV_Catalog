@@ -716,7 +716,10 @@ export async function compareProductWithCms(local: {
  */
 export async function updateCmsProductFields(
   modelName: string,
-  fields: Partial<Pick<WixProduct, "Category" | "Title" | "Series" | "MainFeature" | "ProductOverview" | "TechnicalSpecifications">>,
+  fields: Partial<Pick<WixProduct, "Category" | "Title" | "Series" | "MainFeature" | "ProductOverview" | "TechnicalSpecifications">> & {
+    /** English Technical Specifications (CMS key `specEN`), same shapes as TechnicalSpecifications. */
+    specEN?: WixProduct["TechnicalSpecifications"];
+  },
   options?: { itemId?: string }
 ): Promise<{ found: boolean; success: boolean; itemId?: string; error?: string }> {
   invalidateAdminCmsCache();
@@ -760,7 +763,7 @@ export async function updateCmsProductFields(
     // literal JSON text as the field value instead of a real array, unlike
     // every other product record in the collection.
     let value: unknown = val;
-    if (prop === "TechnicalSpecifications" && typeof value === "string") {
+    if ((prop === "TechnicalSpecifications" || prop === "specEN") && typeof value === "string") {
       const trimmed = value.trim();
       if ((trimmed.startsWith("[") && trimmed.endsWith("]")) || (trimmed.startsWith("{") && trimmed.endsWith("}"))) {
         try {

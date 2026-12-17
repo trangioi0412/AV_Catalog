@@ -102,14 +102,15 @@
   --radius: 0.625rem;
 
   /* Sidebar */
-  --sidebar: oklch(0.99 0.002 262);
-  --sidebar-foreground: oklch(0.21 0.012 262);
-  --sidebar-primary: var(--brand-blue);
-  --sidebar-primary-foreground: oklch(0.99 0 0);
-  --sidebar-accent: oklch(0.94 0.03 262);
-  --sidebar-accent-foreground: oklch(0.349 0.149 264);
-  --sidebar-border: oklch(0.9 0.006 262);
-  --sidebar-ring: var(--brand-blue);
+  /* Deep brand-navy rail in both themes: separates navigation from content. */
+  --sidebar: oklch(0.215 0.075 266);
+  --sidebar-foreground: oklch(0.95 0.008 262);
+  --sidebar-primary: oklch(0.72 0.15 252.8);
+  --sidebar-primary-foreground: oklch(0.18 0.06 266);
+  --sidebar-accent: oklch(0.3 0.08 266);
+  --sidebar-accent-foreground: oklch(0.99 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.72 0.15 252.8);
 
   /* Fixed mobile bottom-nav height (used for content padding) */
   --bottom-nav-h: 4rem;
@@ -163,14 +164,14 @@
   --chart-5: oklch(0.76 0.16 60);
 
   /* Sidebar */
-  --sidebar: oklch(0.17 0.022 264);
-  --sidebar-foreground: oklch(0.96 0.004 262);
-  --sidebar-primary: oklch(0.654 0.184 261.6);
+  --sidebar: oklch(0.125 0.02 264);
+  --sidebar-foreground: oklch(0.95 0.006 262);
+  --sidebar-primary: oklch(0.72 0.15 252.8);
   --sidebar-primary-foreground: oklch(0.16 0.05 264);
-  --sidebar-accent: oklch(0.27 0.05 262);
-  --sidebar-accent-foreground: oklch(0.9 0.06 262);
-  --sidebar-border: oklch(1 0 0 / 11%);
-  --sidebar-ring: oklch(0.654 0.184 261.6);
+  --sidebar-accent: oklch(0.22 0.04 264);
+  --sidebar-accent-foreground: oklch(0.99 0 0);
+  --sidebar-border: oklch(1 0 0 / 9%);
+  --sidebar-ring: oklch(0.72 0.15 252.8);
 }
 
 @layer base {
@@ -315,11 +316,11 @@
 
   /* ── Sidebar nav active indicator ─────────────────────────────────────── */
   .nav-active {
-    @apply relative bg-primary/10 text-primary font-semibold;
+    @apply relative bg-sidebar-accent text-sidebar-accent-foreground font-semibold;
   }
   .nav-active::before {
     content: '';
-    @apply absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-5 bg-primary rounded-r-full;
+    @apply absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 bg-sidebar-primary rounded-r-full;
     transition: height 0.2s ease;
   }
   .nav-active:hover::before {

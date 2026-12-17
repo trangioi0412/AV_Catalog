@@ -12,7 +12,7 @@ import { SESSION_COOKIE, isAuthEnabled, portalPublicUrl } from "@/lib/auth/sessi
  *
  * A Server Action rather than a GET route: Next rejects Server Action POSTs
  * whose Origin does not match the host, so a third-party page cannot sign
- * users out. The session JWT itself stays valid until it expires (8h) if it
+ * users out. The session JWT itself stays valid until it expires (400 days) if it
  * was copied before logout — there is no server-side revocation list.
  */
 export async function logoutAction() {

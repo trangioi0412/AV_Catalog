@@ -29,8 +29,18 @@ import {
   Search,
   FileCheck,
   CloudDownload,
-  Database
+  Database,
+  ChevronDown
 } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { DEFAULT_SPEC_FIELD, SPEC_FIELDS, specFieldLabel, type SpecFieldKey } from "@/lib/utils/specFields";
 import { toast } from "sonner";
 import { 
   technicalSpecsToText, 
@@ -73,6 +83,9 @@ import { mapWithConcurrency } from "@/lib/utils/concurrencyLimit";
 const ALL = "__all__";
 const NO_BRAND = "__none__";
 
+/** A CMS product seen through the selected spec field. */
+type SpecsRow = CmsSpecsProduct & { format: SpecsStorageFormat; rawSpecs: unknown };
+
 const FORMAT_LABELS: Record<SpecsStorageFormat, string> = {
   text: "Text",
   array: "Array",
@@ -107,7 +120,9 @@ function toSpecsArray(raw: unknown): TechnicalSpecification[] {
 
 interface PendingUpload {
   target: "array" | "text";
-  items: { product: CmsSpecsProduct; value: string }[];
+  /** Field chosen when the upload was requested: switching field later must not redirect it. */
+  field: SpecFieldKey;
+  items: { product: SpecsRow; value: string }[];
   skipped: number;
 }
 
@@ -155,7 +170,9 @@ export function SpecsTranslationTool() {
   // CMS source state (Interactive tab)
   const [cmsProducts, setCmsProducts] = useState<CmsSpecsProduct[] | null>(null);
   const [isLoadingCms, setIsLoadingCms] = useState<boolean>(false);
-  const [brandFilter, setBrandFilter] = useState<string>(ALL);
+  const [specField, setSpecField] = useState<SpecFieldKey>(DEFAULT_SPEC_FIELD);
+  /** Selected brands (NO_BRAND = products without a brand). Empty = every brand. */
+  const [brandFilter, setBrandFilter] = useState<Set<string>>(new Set());
   const [formatFilter, setFormatFilter] = useState<string>(ALL);
   const [cmsSearch, setCmsSearch] = useState<string>("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -163,29 +180,57 @@ export function SpecsTranslationTool() {
   const [pendingUpload, setPendingUpload] = useState<PendingUpload | null>(null);
   const [isUploadingSpecs, setIsUploadingSpecs] = useState<boolean>(false);
 
-  const selectedProduct = cmsProducts?.find((p) => p.cmsItemId === selectedId) ?? null;
+  /** Products with format/rawSpecs of the selected field. */
+  const specRows = useMemo<SpecsRow[] | null>(
+    () =>
+      cmsProducts?.map((p) => ({ ...p, format: p.specs[specField].format, rawSpecs: p.specs[specField].raw })) ?? null,
+    [cmsProducts, specField]
+  );
+
+  const selectedProduct = specRows?.find((p) => p.cmsItemId === selectedId) ?? null;
 
   const brands = useMemo(() => {
     if (!cmsProducts) return [];
     return Array.from(new Set(cmsProducts.map((p) => p.Brand).filter(Boolean))).sort((a, b) => a.localeCompare(b));
   }, [cmsProducts]);
 
+  /** Brand filter applied alone: drives the Text/Array/Trống counts. */
+  const brandRows = useMemo(() => {
+    if (!specRows) return [];
+    if (brandFilter.size === 0) return specRows;
+    return specRows.filter((p) => (p.Brand ? brandFilter.has(p.Brand) : brandFilter.has(NO_BRAND)));
+  }, [specRows, brandFilter]);
+
   const filteredProducts = useMemo(() => {
-    if (!cmsProducts) return [];
     const q = cmsSearch.trim().toLowerCase();
-    return cmsProducts.filter((p) => {
-      if (brandFilter === NO_BRAND ? !!p.Brand : brandFilter !== ALL && p.Brand !== brandFilter) return false;
+    return brandRows.filter((p) => {
       if (formatFilter !== ALL && p.format !== formatFilter) return false;
       if (q && !`${p.Product} ${p.Title} ${p.Brand}`.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [cmsProducts, brandFilter, formatFilter, cmsSearch]);
+  }, [brandRows, formatFilter, cmsSearch]);
 
   const formatCounts = useMemo(() => {
     const counts: Record<SpecsStorageFormat, number> = { text: 0, array: 0, empty: 0 };
-    cmsProducts?.forEach((p) => counts[p.format]++);
+    brandRows.forEach((p) => counts[p.format]++);
     return counts;
-  }, [cmsProducts]);
+  }, [brandRows]);
+
+  const toggleBrand = (brand: string) => {
+    setBrandFilter((prev) => {
+      const next = new Set(prev);
+      if (next.has(brand)) next.delete(brand);
+      else next.add(brand);
+      return next;
+    });
+  };
+
+  const brandFilterLabel =
+    brandFilter.size === 0
+      ? "Tất cả brand"
+      : brandFilter.size === 1
+        ? [...brandFilter].map((b) => (b === NO_BRAND ? "(Chưa có brand)" : b))[0]
+        : `${brandFilter.size} brand đã chọn`;
 
   const checkedInView = filteredProducts.filter((p) => checkedIds.has(p.cmsItemId));
   const allInViewChecked = filteredProducts.length > 0 && checkedInView.length === filteredProducts.length;
@@ -210,7 +255,7 @@ export function SpecsTranslationTool() {
   };
 
   /** Loads one CMS product's stored specs into the matching editor side. */
-  const selectCmsProduct = (product: CmsSpecsProduct) => {
+  const selectCmsProduct = (product: SpecsRow) => {
     setSelectedId(product.cmsItemId);
     const raw = product.rawSpecs;
     if (product.format === "array") {
@@ -265,7 +310,7 @@ export function SpecsTranslationTool() {
       toast.error("Dữ liệu rỗng — không upload để tránh xóa thông số trên CMS.");
       return;
     }
-    setPendingUpload({ target, items: [{ product: selectedProduct, value }], skipped: 0 });
+    setPendingUpload({ target, field: specField, items: [{ product: selectedProduct, value }], skipped: 0 });
   };
 
   /** Bulk-converts the checked products to `target` and opens the overwrite confirmation. */
@@ -292,15 +337,16 @@ export function SpecsTranslationTool() {
       toast.info(`Không có sản phẩm nào cần chuyển sang ${FORMAT_LABELS[target]} (${skipped} đã bỏ qua).`);
       return;
     }
-    setPendingUpload({ target, items, skipped });
+    setPendingUpload({ target, field: specField, items, skipped });
   };
 
   const confirmUpload = async () => {
     if (!pendingUpload) return;
-    const { target, items } = pendingUpload;
+    const { target, field, items } = pendingUpload;
+    const fieldName = specFieldLabel(field);
     setPendingUpload(null);
     setIsUploadingSpecs(true);
-    const toastId = toast.loading(`Đang ghi đè Technical Specifications cho ${items.length} sản phẩm...`);
+    const toastId = toast.loading(`Đang ghi đè ${fieldName} cho ${items.length} sản phẩm...`);
 
     const errors: string[] = [];
     const succeeded = new Map<string, unknown>();
@@ -308,7 +354,7 @@ export function SpecsTranslationTool() {
 
     await mapWithConcurrency(items, 4, async ({ product, value }) => {
       try {
-        const result = await uploadCmsSpecsAction(product.cmsItemId, target, value);
+        const result = await uploadCmsSpecsAction(product.cmsItemId, target, value, field);
         if (result.success) succeeded.set(product.cmsItemId, target === "array" ? JSON.parse(value) : value);
         else errors.push(`${product.Product || product.Title || product.cmsItemId} - ${result.error}`);
       } catch (err) {
@@ -323,11 +369,15 @@ export function SpecsTranslationTool() {
 
     // Reflect the new stored value locally so filters/badges stay accurate.
     setCmsProducts((prev) =>
-      prev?.map((p) => (succeeded.has(p.cmsItemId) ? { ...p, rawSpecs: succeeded.get(p.cmsItemId), format: target } : p)) ?? prev
+      prev?.map((p) =>
+        succeeded.has(p.cmsItemId)
+          ? { ...p, specs: { ...p.specs, [field]: { format: target, raw: succeeded.get(p.cmsItemId) } } }
+          : p
+      ) ?? prev
     );
 
     if (items.length === 1) {
-      if (errors.length === 0) toast.success("Đã ghi đè Technical Specifications lên CMS!");
+      if (errors.length === 0) toast.success(`Đã ghi đè ${fieldName} lên CMS!`);
       else toast.error(`Upload thất bại: ${errors[0]}`);
       return;
     }
@@ -742,7 +792,7 @@ export function SpecsTranslationTool() {
                 </CardTitle>
                 <CardDescription className="text-muted-foreground text-sm mt-0.5">
                   {cmsProducts
-                    ? `${cmsProducts.length} sản phẩm · Text: ${formatCounts.text} · Array: ${formatCounts.array} · Trống: ${formatCounts.empty}`
+                    ? `${specFieldLabel(specField)} · ${brandRows.length} sản phẩm · Text: ${formatCounts.text} · Array: ${formatCounts.array} · Trống: ${formatCounts.empty}`
                     : "Tải Technical Specifications của các sản phẩm từ CMS để lọc, chuyển đổi và ghi đè lại."}
                 </CardDescription>
               </div>
@@ -755,17 +805,58 @@ export function SpecsTranslationTool() {
 
           {cmsProducts && (
             <CardContent className="pt-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <Select value={brandFilter} onValueChange={setBrandFilter}>
-                  <SelectTrigger className="w-full"><SelectValue placeholder="Brand" /></SelectTrigger>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <Select
+                  value={specField}
+                  onValueChange={(v) => {
+                    setSpecField(v as SpecFieldKey);
+                    // The editor shows the old field's value: clear it so it can't be uploaded into the new field.
+                    setSelectedId(null);
+                    setPlainText("");
+                    setJsonText("");
+                    setJsonError(null);
+                  }}
+                  disabled={isUploadingSpecs}
+                >
+                  <SelectTrigger className="w-full"><SelectValue placeholder="Field" /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value={ALL}>Tất cả brand</SelectItem>
-                    <SelectItem value={NO_BRAND}>(Chưa có brand)</SelectItem>
-                    {brands.map((c) => (
-                      <SelectItem key={c} value={c}>{c}</SelectItem>
+                    {SPEC_FIELDS.map((f) => (
+                      <SelectItem key={f.key} value={f.key}>{f.label}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" className="w-full justify-between font-normal">
+                      <span className="truncate">{brandFilterLabel}</span>
+                      <ChevronDown className="w-4 h-4 opacity-50 shrink-0" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="max-h-80 overflow-y-auto w-64">
+                    <DropdownMenuItem onSelect={() => setBrandFilter(new Set())} disabled={brandFilter.size === 0}>
+                      Bỏ chọn (tất cả brand)
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuCheckboxItem
+                      checked={brandFilter.has(NO_BRAND)}
+                      onCheckedChange={() => toggleBrand(NO_BRAND)}
+                      onSelect={(e) => e.preventDefault()}
+                    >
+                      (Chưa có brand)
+                    </DropdownMenuCheckboxItem>
+                    {brands.map((b) => (
+                      <DropdownMenuCheckboxItem
+                        key={b}
+                        checked={brandFilter.has(b)}
+                        onCheckedChange={() => toggleBrand(b)}
+                        // Keep the menu open so several brands can be ticked in a row.
+                        onSelect={(e) => e.preventDefault()}
+                      >
+                        {b}
+                      </DropdownMenuCheckboxItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 <Select value={formatFilter} onValueChange={setFormatFilter}>
                   <SelectTrigger className="w-full"><SelectValue placeholder="Loại dữ liệu" /></SelectTrigger>
                   <SelectContent>
@@ -1227,7 +1318,7 @@ export function SpecsTranslationTool() {
             <AlertDialogDescription>
               {pendingUpload && (
                 <>
-                  Technical Specifications hiện có trên CMS của{" "}
+                  Field <strong>{specFieldLabel(pendingUpload.field)}</strong> hiện có trên CMS của{" "}
                   <strong>{pendingUpload.items.length} sản phẩm</strong> sẽ bị <strong>ghi đè</strong> bằng dữ liệu dạng{" "}
                   <strong>{FORMAT_LABELS[pendingUpload.target]}</strong>. Thao tác này không thể hoàn tác.
                   {pendingUpload.skipped > 0 && ` (${pendingUpload.skipped} sản phẩm đã đúng định dạng hoặc trống sẽ được bỏ qua.)`}

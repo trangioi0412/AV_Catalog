@@ -3,32 +3,26 @@
 import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { 
-  LayoutDashboard, 
-  Moon, 
+import {
+  LayoutDashboard,
+  Moon,
   Sun,
   Database,
   ChevronRight,
-  GitCompare,
-  Sparkles,
-  Activity,
-  Upload,
-  ImageIcon,
+  ChevronDown,
   LogOut,
-  Zap,
-  Languages,
-  FileText,
-  HardDrive,
   Layers,
-  Bot,
-  RefreshCw,
+  List,
   PanelLeftClose,
   PanelLeftOpen,
   Menu,
+  Package,
+  Newspaper,
+  FolderKanban,
+  Globe,
+  Boxes,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
 import { useDataStore, ALL_SHEETS_INDEX } from "@/store/useDataStore";
 import { cn } from "@/lib/utils";
 import type { SheetData } from "@/types";
@@ -37,6 +31,7 @@ import { useNavLoading } from "@/components/layout/NavigationLoadingProvider";
 import { useCatalogUser, roleLabel, initials } from "@/components/layout/useCatalogUser";
 import type { CatalogUser } from "@/lib/auth/session";
 import { logoutAction } from "@/app/actions/auth";
+import { CONTENT_MODULES, SHARED_TOOLS, contentModuleHref, WEBSITE_URL } from "@/config/contentModules";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -47,162 +42,144 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import {
-  Sheet,
-  SheetContent,
-  SheetTrigger,
-} from "@/components/ui/sheet";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 // ─── Nav item definitions ──────────────────────────────────────────────────
 interface NavItem {
   href: string;
   icon: React.ElementType;
   label: string;
-  accent?: boolean;
+  /** Small pill after the label (e.g. "Sắp có"). */
+  badge?: string;
 }
 
-/** Sidebar sections, top to bottom. Breadcrumbs are derived from this list. */
-const navSections: { label: string; items: NavItem[] }[] = [
-  {
-    label: "Chính",
-    items: [{ href: "/", icon: LayoutDashboard, label: "Tổng quan" }],
-  },
-  {
-    label: "Catalog",
-    items: [
-      { href: "/admin/excel-upload", icon: Upload, label: "Tải lên Catalog Excel" },
-      { href: "/admin/catalog-upload", icon: FileText, label: "Catalog PDF" },
-    ],
-  },
-  {
-    label: "DataCrawler",
-    items: [
-      { href: "/admin/manufacturer-sync", icon: RefreshCw, label: "Đồng bộ NSX", accent: true },
-      { href: "/admin/discovery", icon: GitCompare, label: "Upload SP mới lên CMS", accent: true },
-      { href: "/admin/new-brands", icon: Sparkles, label: "Brand mới", accent: true },
-    ],
-  },
-  {
-    label: "Khám phá & Hình ảnh",
-    items: [
-      { href: "/admin/scanner", icon: Activity, label: "Quét thủ công" },
-      { href: "/admin/image-sync", icon: ImageIcon, label: "Đồng bộ hình ảnh" },
-    ],
-  },
-  {
-    label: "Dịch thuật",
-    items: [
-      { href: "/admin/specs-translator", icon: Languages, label: "Dịch thông số" },
-      { href: "/admin/wix-translations", icon: Languages, label: "Dịch đa ngôn ngữ", accent: true },
-      { href: "/admin/tools/cms-translate", icon: Languages, label: "Dịch CMS Anh → Việt" },
-      { href: "/admin/tools/wix-translation-sync", icon: Languages, label: "Wix Translation Sync" },
-    ],
-  },
-  {
-    label: "Quản lý CMS",
-    items: [
-      { href: "/admin/tools/cms-merge", icon: Database, label: "Gộp CMS" },
-      { href: "/admin/tools/cms-ai-review", icon: Bot, label: "AI Kiểm Tra CMS", accent: true },
-      { href: "/admin/media", icon: HardDrive, label: "Quản lý Media" },
-    ],
-  },
-];
+/** One content area in the sidebar: its list page plus the tools that work on it. */
+interface ModuleGroup {
+  id: string;
+  label: string;
+  icon: React.ElementType;
+  /** Small pill after the label (e.g. "Sắp có"). */
+  badge?: string;
+  /** First item is always the area's list page. */
+  items: NavItem[];
+}
+
+const OVERVIEW: NavItem = { href: "/", icon: LayoutDashboard, label: "Tổng quan" };
+
+/**
+ * One group per content area, built from CONTENT_MODULES: an area's tools sit
+ * under it, so everything about products is in "Sản phẩm", everything about
+ * brands in "Brand", and so on. Adding a tool to a module adds it here.
+ */
+const moduleGroups: ModuleGroup[] = CONTENT_MODULES.map((m) => ({
+  id: m.key,
+  label: m.label,
+  icon: m.icon,
+  badge: m.status === "soon" ? "Sắp có" : undefined,
+  items: [
+    { href: contentModuleHref(m.key), icon: List, label: `Danh sách ${m.label.toLowerCase()}` },
+    ...(m.tools ?? []).map((t) => ({ href: t.href, icon: t.icon, label: t.label })),
+  ],
+}));
+
+const sharedItems: NavItem[] = SHARED_TOOLS.map((t) => ({ href: t.href, icon: t.icon, label: t.label }));
 
 const navMobile: NavItem[] = [
-  { href: "/",                        icon: LayoutDashboard, label: "Tổng quan" },
-  { href: "/admin/excel-upload",      icon: Upload,          label: "Tải Excel" },
-  { href: "/admin/discovery",         icon: GitCompare,      label: "Upload SP" },
-  { href: "/admin/manufacturer-sync", icon: RefreshCw,       label: "Đồng bộ" },
+  { href: "/", icon: LayoutDashboard, label: "Tổng quan" },
+  { href: contentModuleHref("products"), icon: Package, label: "Sản phẩm" },
+  { href: contentModuleHref("news"), icon: Newspaper, label: "Tin tức" },
+  { href: contentModuleHref("projects"), icon: FolderKanban, label: "Dự án" },
 ];
 
 /** The sheet/brand list in the sidebar belongs to the Excel upload workspace. */
 const EXCEL_WORKSPACE_PATH = "/admin/excel-upload";
 
+function isActivePath(pathname: string, href: string): boolean {
+  if (href === "/") return pathname === "/";
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
+
 // ─── Breadcrumb map ────────────────────────────────────────────────────────
-const breadcrumbMap: Record<string, { label: string; parent?: string }> = Object.fromEntries(
-  navSections.flatMap((section) =>
-    section.items.map((item) => [
-      item.href,
-      { label: item.label, parent: item.href === "/" ? undefined : section.label },
-    ])
-  )
-);
+const breadcrumbMap: Record<string, { label: string; parent?: string }> = Object.fromEntries([
+  [OVERVIEW.href, { label: OVERVIEW.label }],
+  ...moduleGroups.flatMap((g) => g.items.map((item) => [item.href, { label: item.label, parent: g.label }])),
+  ...sharedItems.map((item) => [item.href, { label: item.label, parent: "Công cụ chung" }]),
+]);
 
 function Breadcrumb({ pathname }: { pathname: string }) {
-  const entry = breadcrumbMap[pathname];
-  const isProduct = pathname.startsWith("/products/");
-
-  if (isProduct) {
+  if (pathname.startsWith("/products/")) {
     const slug = pathname.split("/products/")[1] || "";
     return (
-      <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
+      <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
         <span>Sản phẩm</span>
-        <ChevronRight className="w-3.5 h-3.5" />
-        <span className="text-foreground font-medium capitalize">{slug.replace(/-/g, " ")}</span>
-      </div>
+        <ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="truncate font-medium capitalize text-foreground">{slug.replace(/-/g, " ")}</span>
+      </nav>
     );
   }
 
+  const entry = breadcrumbMap[pathname];
   if (!entry) return null;
 
   return (
-    <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
+    <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
       {entry.parent && (
         <>
-          <span className="hidden sm:inline">{entry.parent}</span>
-          <ChevronRight className="w-3.5 h-3.5 hidden sm:inline" />
+          <span className="hidden whitespace-nowrap sm:inline">{entry.parent}</span>
+          <ChevronRight className="hidden size-3.5 shrink-0 sm:inline" aria-hidden="true" />
         </>
       )}
-      <span className="text-foreground font-medium">{entry.label}</span>
-    </div>
+      <span className="truncate font-semibold text-foreground" aria-current="page">
+        {entry.label}
+      </span>
+    </nav>
   );
 }
 
 // ─── NavLink (supports collapsed icon-only mode) ──────────────────────────
 function NavLink({
-  href,
-  icon: Icon,
-  label,
+  item,
   active,
-  accent,
   collapsed,
   onNavigate,
+  size = "md",
 }: {
-  href: string;
-  icon: React.ElementType;
-  label: string;
+  item: NavItem;
   active: boolean;
-  accent?: boolean;
   collapsed?: boolean;
   onNavigate: (dest: string) => void;
+  /** "sm": a function nested under a content area. */
+  size?: "md" | "sm";
 }) {
+  const Icon = item.icon;
   const inner = (
     <Link
-      href={href}
+      href={item.href}
       onClick={() => {
-        if (!active) onNavigate(href);
+        if (!active) onNavigate(item.href);
       }}
       className={cn(
-        "flex items-center gap-3 w-full rounded-lg px-3 py-2 text-sm font-medium transition-all duration-150",
+        "flex w-full cursor-pointer items-center rounded-lg font-medium transition-colors duration-150",
+        size === "sm" ? "min-h-8 gap-2.5 px-2.5 py-1.5 text-[13px]" : "min-h-9 gap-3 px-3 py-2 text-sm",
         collapsed && "justify-center px-2",
         active
           ? "nav-active"
-          : "text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+          : "text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
       )}
       aria-current={active ? "page" : undefined}
+      aria-label={collapsed ? item.label : undefined}
     >
       <Icon
-        className={cn(
-          "w-4 h-4 shrink-0",
-          active ? "text-primary" : accent ? "text-primary/70" : "opacity-70"
-        )}
+        className={cn(size === "sm" ? "size-3.5" : "size-4", "shrink-0", active ? "text-sidebar-primary" : "opacity-80")}
+        aria-hidden="true"
       />
-      {!collapsed && <span className="truncate">{label}</span>}
+      {!collapsed && <span className="flex-1 truncate">{item.label}</span>}
+      {!collapsed && item.badge && (
+        <span className="rounded-full border border-sidebar-border bg-sidebar-accent px-1.5 py-px text-[11px] font-medium text-sidebar-foreground/80">
+          {item.badge}
+        </span>
+      )}
     </Link>
   );
 
@@ -210,32 +187,91 @@ function NavLink({
     return (
       <Tooltip>
         <TooltipTrigger asChild>{inner}</TooltipTrigger>
-        <TooltipContent side="right">{label}</TooltipContent>
+        <TooltipContent side="right">
+          {item.label}
+          {item.badge ? ` · ${item.badge}` : ""}
+        </TooltipContent>
       </Tooltip>
     );
   }
   return inner;
 }
 
-// ─── NavSection (group of nav items with a label) ─────────────────────────
-function NavSection({
-  label,
+// ─── Section label ─────────────────────────────────────────────────────────
+function SectionLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <p className="mb-1 px-3 pt-2 text-[11px] font-semibold uppercase tracking-wider text-sidebar-foreground/60">{children}</p>
+  );
+}
+
+// ─── ModuleNav (one content area: header + its own functions) ─────────────
+function ModuleNav({
+  group,
+  pathname,
   collapsed,
-  children,
+  open,
+  onToggle,
+  onNavigate,
 }: {
-  label: string;
+  group: ModuleGroup;
+  pathname: string;
   collapsed: boolean;
-  children: React.ReactNode;
+  open: boolean;
+  onToggle: () => void;
+  onNavigate: (dest: string) => void;
 }) {
+  const listHref = group.items[0].href;
+  const hasActive = group.items.some((i) => isActivePath(pathname, i.href));
+
+  // Icon rail, or an area with only its list page: a single link to the list.
+  if (collapsed || group.items.length === 1) {
+    return (
+      <NavLink
+        item={{ href: listHref, icon: group.icon, label: group.label, badge: group.badge }}
+        active={hasActive}
+        collapsed={collapsed}
+        onNavigate={onNavigate}
+      />
+    );
+  }
+
+  const listId = `nav-module-${group.id}`;
+  const Icon = group.icon;
   return (
     <div>
-      {!collapsed && (
-        <p className="px-3 mb-1.5 text-xs font-bold tracking-widest text-muted-foreground uppercase">
-          {label}
-        </p>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-controls={listId}
+        className={cn(
+          "flex min-h-9 w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors duration-150 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+          hasActive ? "text-sidebar-foreground" : "text-sidebar-foreground/75"
+        )}
+      >
+        <Icon className={cn("size-4 shrink-0", hasActive ? "text-sidebar-primary" : "opacity-80")} aria-hidden="true" />
+        <span className="flex-1 truncate text-left">{group.label}</span>
+        <span className="rounded-md bg-sidebar-accent px-1.5 text-[11px] tabular-nums text-sidebar-foreground/70">
+          {group.items.length}
+        </span>
+        <ChevronDown
+          className={cn("size-3.5 shrink-0 transition-transform duration-200", !open && "-rotate-90")}
+          aria-hidden="true"
+        />
+      </button>
+      {open && (
+        <div id={listId} className="relative ml-[21px] mt-0.5 space-y-0.5 border-l border-sidebar-border pl-2">
+          {group.items.map((item) => (
+            <NavLink
+              key={item.href}
+              item={item}
+              active={isActivePath(pathname, item.href)}
+              onNavigate={onNavigate}
+              size="sm"
+            />
+          ))}
+        </div>
       )}
-      {collapsed && <div className="h-1" />}
-      <div className="space-y-0.5">{children}</div>
     </div>
   );
 }
@@ -246,8 +282,9 @@ function SidebarContent({
   pathname,
   sheets,
   activeSheetIndex,
-  fileName,
   isDarkMode,
+  groupState,
+  onToggleGroup,
   onNavigate,
   onToggleDark,
   onSignOut,
@@ -259,192 +296,194 @@ function SidebarContent({
   pathname: string;
   sheets: SheetData[];
   activeSheetIndex: number;
-  fileName: string | null;
   isDarkMode: boolean;
+  groupState: Record<string, boolean>;
+  onToggleGroup: (id: string, open: boolean) => void;
   onNavigate: (dest: string) => void;
   onToggleDark: () => void;
   onSignOut: () => void;
   onToggleCollapse?: () => void;
 }) {
   const { setActiveSheet } = useDataStore();
+  const sheetButton = (active: boolean) =>
+    cn(
+      "flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors duration-150",
+      active ? "nav-active" : "text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+    );
+  const countPill =
+    "ml-auto shrink-0 rounded-md border border-sidebar-border px-1.5 text-[11px] tabular-nums text-sidebar-foreground/80";
+  const iconBtn = "text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-foreground";
+
   return (
     <>
       {/* Logo */}
       <div
         className={cn(
-          "h-16 flex items-center border-b border-border/60 shrink-0",
-          collapsed ? "justify-center px-2" : "gap-3 px-5"
+          "flex h-14 shrink-0 items-center border-b border-sidebar-border",
+          collapsed ? "justify-center px-2" : "gap-3 px-4"
         )}
       >
-        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[var(--brand-navy)] to-[var(--brand-blue)] flex items-center justify-center shadow-md shadow-primary/30 shrink-0">
-          <Zap className="w-4 h-4 text-white" aria-hidden="true" />
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground shadow-sm">
+          <Boxes className="size-4" aria-hidden="true" />
         </div>
         {!collapsed && (
-          <div className="flex-1 min-w-0">
-            <span className="block font-bold text-base tracking-tight leading-none truncate">AVS-TEK</span>
-            <span className="block text-xs text-muted-foreground font-medium tracking-wider uppercase mt-0.5">
-              Catalog Admin
+          <div className="min-w-0 flex-1">
+            <span className="block truncate text-[15px] font-bold leading-none tracking-tight text-sidebar-foreground">
+              AVS-TEK
+            </span>
+            <span className="mt-1 block text-[11px] font-medium uppercase tracking-wider text-sidebar-foreground/60">
+              Content Manager
             </span>
           </div>
         )}
-        {onToggleCollapse && (
+        {onToggleCollapse && !collapsed && (
           <Button
             variant="ghost"
             size="icon"
-            className={cn("h-7 w-7 shrink-0 text-muted-foreground", collapsed && "hidden")}
+            className={cn("size-8 shrink-0", iconBtn)}
             onClick={onToggleCollapse}
-            title="Thu gọn sidebar"
             aria-label="Thu gọn sidebar"
           >
-            <PanelLeftClose className="w-4 h-4" />
+            <PanelLeftClose className="size-4" />
           </Button>
         )}
       </div>
 
-      {/* Nav scroll area */}
-      <div className={cn("flex-1 overflow-y-auto py-4 space-y-5", collapsed ? "px-2" : "px-3")}>
+      {/* Nav */}
+      <nav aria-label="Điều hướng chính" className={cn("flex-1 space-y-4 overflow-y-auto py-4", collapsed ? "px-2" : "px-3")}>
+        <NavLink item={OVERVIEW} active={isActivePath(pathname, OVERVIEW.href)} collapsed={collapsed} onNavigate={onNavigate} />
 
-        {navSections.map((section, i) => (
-          <React.Fragment key={section.label}>
-            {i > 0 && !collapsed && <Separator className="opacity-50" />}
-            <NavSection label={section.label} collapsed={collapsed}>
-              {section.items.map(item => (
-                <NavLink
-                  key={item.href}
-                  href={item.href}
-                  icon={item.icon}
-                  label={item.label}
-                  active={pathname === item.href}
-                  accent={item.accent}
-                  collapsed={collapsed}
-                  onNavigate={onNavigate}
-                />
-              ))}
-            </NavSection>
-          </React.Fragment>
-        ))}
+        <div className={cn("space-y-0.5", collapsed && "border-t border-sidebar-border pt-3")}>
+          {!collapsed && <SectionLabel>Quản lý nội dung</SectionLabel>}
+          {moduleGroups.map((group) => {
+            const hasActive = group.items.some((i) => isActivePath(pathname, i.href));
+            // The user's choice wins; untouched, an area is open while it holds the current page.
+            const open = groupState[group.id] ?? hasActive;
+            return (
+              <ModuleNav
+                key={group.id}
+                group={group}
+                pathname={pathname}
+                collapsed={collapsed}
+                open={open}
+                onToggle={() => onToggleGroup(group.id, !open)}
+                onNavigate={onNavigate}
+              />
+            );
+          })}
+        </div>
+
+        <div className={cn("space-y-0.5", collapsed && "border-t border-sidebar-border pt-3")}>
+          {!collapsed && <SectionLabel>Công cụ chung</SectionLabel>}
+          {sharedItems.map((item) => (
+            <NavLink
+              key={item.href}
+              item={item}
+              active={isActivePath(pathname, item.href)}
+              collapsed={collapsed}
+              onNavigate={onNavigate}
+            />
+          ))}
+        </div>
 
         {/* Sheets / Brands of the loaded Excel file (Excel upload workspace only) */}
-        {!collapsed && pathname === EXCEL_WORKSPACE_PATH && <Separator className="opacity-50" />}
-        {!collapsed && pathname === EXCEL_WORKSPACE_PATH && sheets.length > 0 && (
-          <div>
-            <p className="px-3 mb-1.5 text-xs font-bold tracking-widest text-muted-foreground uppercase">
+        {!collapsed && pathname === EXCEL_WORKSPACE_PATH && (
+          <div className="border-t border-sidebar-border pt-4">
+            <p className="mb-1 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-sidebar-foreground/60">
               Sheets / Brands
             </p>
-            <div className="space-y-0.5">
-              <button
-                onClick={() => setActiveSheet(ALL_SHEETS_INDEX)}
-                className={cn(
-                  "flex items-center gap-2.5 w-full rounded-lg px-3 py-2 text-sm font-medium transition-all duration-150 text-left",
-                  activeSheetIndex === ALL_SHEETS_INDEX
-                    ? "nav-active"
-                    : "text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-                )}
-                aria-current={activeSheetIndex === ALL_SHEETS_INDEX ? "true" : undefined}
-              >
-                <Layers
-                  className={cn(
-                    "w-3.5 h-3.5 shrink-0",
-                    activeSheetIndex === ALL_SHEETS_INDEX && "text-primary"
-                  )}
-                />
-                <span className="truncate flex-1">Tất cả sản phẩm</span>
-                <Badge
-                  variant="outline"
-                  className="ml-auto text-xs px-1.5 py-0 h-4 shrink-0"
-                >
-                  {sheets.reduce((acc, sheet) => acc + sheet.rows.length, 0)}
-                </Badge>
-              </button>
-              {sheets.map((sheet, index) => (
+            {sheets.length > 0 ? (
+              <div className="space-y-0.5">
                 <button
-                  key={index}
-                  onClick={() => setActiveSheet(index)}
-                  className={cn(
-                    "flex items-center gap-2.5 w-full rounded-lg px-3 py-2 text-sm font-medium transition-all duration-150 text-left",
-                    activeSheetIndex === index
-                      ? "nav-active"
-                      : "text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-                  )}
-                  aria-current={activeSheetIndex === index ? "true" : undefined}
+                  type="button"
+                  onClick={() => setActiveSheet(ALL_SHEETS_INDEX)}
+                  className={sheetButton(activeSheetIndex === ALL_SHEETS_INDEX)}
+                  aria-current={activeSheetIndex === ALL_SHEETS_INDEX ? "true" : undefined}
                 >
-                  <ChevronRight
-                    className={cn(
-                      "w-3 h-3 shrink-0 transition-transform",
-                      activeSheetIndex === index && "rotate-90 text-primary"
-                    )}
-                  />
-                  <span className="truncate flex-1">{sheet.brandName}</span>
-                  <Badge
-                    variant="outline"
-                    className="ml-auto text-xs px-1.5 py-0 h-4 shrink-0"
-                  >
-                    {sheet.rows.length}
-                  </Badge>
+                  <Layers className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="flex-1 truncate">Tất cả sản phẩm</span>
+                  <span className={countPill}>{sheets.reduce((acc, sheet) => acc + sheet.rows.length, 0)}</span>
                 </button>
-              ))}
-            </div>
+                {sheets.map((sheet, index) => (
+                  <button
+                    type="button"
+                    key={index}
+                    onClick={() => setActiveSheet(index)}
+                    className={sheetButton(activeSheetIndex === index)}
+                    aria-current={activeSheetIndex === index ? "true" : undefined}
+                  >
+                    <ChevronRight
+                      className={cn("size-3 shrink-0 transition-transform", activeSheetIndex === index && "rotate-90")}
+                      aria-hidden="true"
+                    />
+                    <span className="flex-1 truncate">{sheet.brandName}</span>
+                    <span className={countPill}>{sheet.rows.length}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="px-3 py-1 text-xs italic text-sidebar-foreground/60">Chưa tải file nào</p>
+            )}
           </div>
         )}
-
-        {!collapsed && pathname === EXCEL_WORKSPACE_PATH && sheets.length === 0 && (
-          <div className="px-3 py-2 text-xs text-muted-foreground italic">
-            Chưa tải file nào
-          </div>
-        )}
-      </div>
+      </nav>
 
       {/* Footer */}
-      <div className={cn("border-t border-border/60 p-3 space-y-2 shrink-0", collapsed && "px-2")}>
+      <div className={cn("shrink-0 space-y-1 border-t border-sidebar-border p-3", collapsed && "px-2")}>
         {!collapsed ? (
           <>
-            {/* User row */}
             <div className="flex items-center gap-3 px-2 py-1.5">
               <div
-                className="w-8 h-8 rounded-full bg-gradient-to-tr from-primary to-primary/60 flex items-center justify-center text-xs font-bold text-primary-foreground shrink-0 shadow"
+                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-sidebar-primary text-xs font-bold text-sidebar-primary-foreground"
                 aria-hidden="true"
               >
                 {user ? initials(user.name) : ""}
               </div>
-              <div className="flex-1 min-w-0" title={user?.email}>
-                <p className="text-sm font-medium leading-none truncate">{user?.name ?? "Đang tải…"}</p>
-                <p className="text-xs text-muted-foreground mt-0.5 truncate">
-                  {user ? roleLabel(user) : "AVS-TEK"}
-                </p>
+              <div className="min-w-0 flex-1" title={user?.email}>
+                <p className="truncate text-sm font-medium leading-none text-sidebar-foreground">{user?.name ?? "Đang tải…"}</p>
+                <p className="mt-1 truncate text-xs text-sidebar-foreground/60">{user ? roleLabel(user) : "AVS-TEK"}</p>
               </div>
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-7 w-7 shrink-0"
+                className={cn("size-8 shrink-0", iconBtn)}
                 onClick={onToggleDark}
-                title={isDarkMode ? "Chế độ sáng" : "Chế độ tối"}
                 aria-label={isDarkMode ? "Chuyển sang chế độ sáng" : "Chuyển sang chế độ tối"}
               >
-                {isDarkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                {isDarkMode ? <Sun className="size-4" /> : <Moon className="size-4" />}
               </Button>
             </div>
-
             <Button
               variant="ghost"
-              className="w-full justify-start gap-2.5 text-sm text-muted-foreground hover:text-destructive hover:bg-destructive/5 h-8"
+              className="h-9 w-full justify-start gap-2.5 text-sm text-sidebar-foreground/70 hover:bg-red-500/15 hover:text-red-300"
               onClick={onSignOut}
             >
-              <LogOut className="w-4 h-4" aria-hidden="true" />
+              <LogOut className="size-4" aria-hidden="true" />
               Đăng xuất
             </Button>
           </>
         ) : (
-          <div className="flex flex-col items-center gap-2">
+          <div className="flex flex-col items-center gap-1">
+            {onToggleCollapse && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button variant="ghost" size="icon" className={cn("size-9", iconBtn)} onClick={onToggleCollapse} aria-label="Mở rộng sidebar">
+                    <PanelLeftOpen className="size-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="right">Mở rộng sidebar</TooltipContent>
+              </Tooltip>
+            )}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="h-8 w-8"
+                  className={cn("size-9", iconBtn)}
                   onClick={onToggleDark}
                   aria-label={isDarkMode ? "Chuyển sang chế độ sáng" : "Chuyển sang chế độ tối"}
                 >
-                  {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                  {isDarkMode ? <Sun className="size-4" /> : <Moon className="size-4" />}
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="right">{isDarkMode ? "Chế độ sáng" : "Chế độ tối"}</TooltipContent>
@@ -454,11 +493,11 @@ function SidebarContent({
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="h-8 w-8 text-muted-foreground hover:text-destructive hover:bg-destructive/5"
+                  className="size-9 text-sidebar-foreground/70 hover:bg-red-500/15 hover:text-red-300"
                   onClick={onSignOut}
                   aria-label="Đăng xuất"
                 >
-                  <LogOut className="w-4 h-4" />
+                  <LogOut className="size-4" />
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="right">Đăng xuất</TooltipContent>
@@ -496,7 +535,20 @@ function writePref(key: string, value: string) {
   } catch {
     // Storage unavailable (private mode) — state simply won't persist.
   }
-  prefListeners.forEach(l => l());
+  prefListeners.forEach((l) => l());
+}
+
+const GROUP_STATE_KEY = "av-nav-groups";
+
+function parseGroupState(raw: string): Record<string, boolean> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter(([, v]) => typeof v === "boolean")) as Record<string, boolean>;
+  } catch {
+    return {};
+  }
 }
 
 // ─── Main Layout ───────────────────────────────────────────────────────────
@@ -518,6 +570,15 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     () => readPref("av-sidebar-collapsed") === "true",
     () => false
   );
+  // JSON map of content area id → open, for areas the user folded or opened
+  // (a string snapshot keeps useSyncExternalStore stable).
+  const groupStateRaw = React.useSyncExternalStore(
+    subscribePrefs,
+    () => readPref(GROUP_STATE_KEY) ?? "",
+    () => ""
+  );
+  const groupState = React.useMemo(() => parseGroupState(groupStateRaw), [groupStateRaw]);
+
   const [showSignOutDialog, setShowSignOutDialog] = React.useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = React.useState(false);
   const user = useCatalogUser();
@@ -532,12 +593,17 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     writePref("av-sidebar-collapsed", String(!sidebarCollapsed));
   };
 
+  const toggleGroup = (id: string, open: boolean) => {
+    writePref(GROUP_STATE_KEY, JSON.stringify({ ...groupState, [id]: open }));
+  };
+
   const sidebarProps = {
     pathname,
     sheets,
     activeSheetIndex,
-    fileName,
     isDarkMode,
+    groupState,
+    onToggleGroup: toggleGroup,
     onNavigate: startLoading,
     onToggleDark: toggleDarkMode,
     onSignOut: () => setShowSignOutDialog(true),
@@ -545,12 +611,11 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="flex h-dvh w-full bg-background overflow-hidden">
-
+    <div className="flex h-dvh w-full overflow-hidden bg-background">
       {/* ── Skip to content ───────────────────────────────────────────── */}
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[200] focus:px-4 focus:py-2 focus:bg-primary focus:text-primary-foreground focus:rounded-lg focus:font-medium focus:shadow-lg"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[200] focus:rounded-lg focus:bg-primary focus:px-4 focus:py-2 focus:font-medium focus:text-primary-foreground focus:shadow-lg"
       >
         Bỏ qua điều hướng
       </a>
@@ -558,58 +623,38 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
       {/* ── Sidebar (desktop) ─────────────────────────────────────────── */}
       <aside
         className={cn(
-          "flex-col border-r border-border/60 bg-sidebar hidden md:flex shadow-sm transition-all duration-300 ease-in-out",
-          sidebarCollapsed ? "w-[60px]" : "w-64"
+          "hidden flex-col bg-sidebar text-sidebar-foreground transition-[width] duration-300 ease-in-out md:flex",
+          sidebarCollapsed ? "w-[64px]" : "w-64"
         )}
-        aria-label="Điều hướng chính"
       >
-        <SidebarContent
-          {...sidebarProps}
-          collapsed={sidebarCollapsed}
-          onToggleCollapse={toggleSidebar}
-        />
+        <SidebarContent {...sidebarProps} collapsed={sidebarCollapsed} onToggleCollapse={toggleSidebar} />
       </aside>
 
       {/* ── Main Content ──────────────────────────────────────────────── */}
-      <main id="main-content" className="flex-1 flex flex-col min-w-0 bg-muted/20 bg-grid">
-
+      <main id="main-content" className="flex min-w-0 flex-1 flex-col bg-muted/40">
         {/* Header */}
-        <header className="h-16 border-b border-border/60 flex items-center justify-between px-4 sm:px-6 bg-card/70 backdrop-blur-md sticky top-0 z-10 shrink-0">
-          
-          {/* Left: sidebar expand (collapsed desktop) + mobile menu + breadcrumb */}
-          <div className="flex items-center gap-3">
-            {/* Desktop: re-expand collapsed sidebar */}
-            {sidebarCollapsed && (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="hidden md:flex h-8 w-8 text-muted-foreground"
-                onClick={toggleSidebar}
-                title="Mở rộng sidebar"
-                aria-label="Mở rộng sidebar"
-              >
-                <PanelLeftOpen className="w-4 h-4" />
-              </Button>
-            )}
-
+        <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-background/85 px-4 backdrop-blur-md sm:px-6">
+          <div className="flex min-w-0 items-center gap-2">
             {/* Mobile: sheet trigger */}
             <Sheet open={mobileSheetOpen} onOpenChange={setMobileSheetOpen}>
               <SheetTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="touch-target md:hidden h-10 w-10"
-                  aria-label="Mở menu điều hướng"
-                >
-                  <Menu className="w-5 h-5" />
+                <Button variant="ghost" size="icon" className="touch-target size-10 md:hidden" aria-label="Mở menu điều hướng">
+                  <Menu className="size-5" />
                 </Button>
               </SheetTrigger>
-              <SheetContent side="left" className="w-72 p-0 flex flex-col bg-sidebar">
+              <SheetContent side="left" className="flex w-72 flex-col border-sidebar-border bg-sidebar p-0 text-sidebar-foreground">
+                <SheetTitle className="sr-only">Điều hướng</SheetTitle>
                 <SidebarContent
                   {...sidebarProps}
                   collapsed={false}
-                  onNavigate={(dest) => { setMobileSheetOpen(false); startLoading(dest); }}
-                  onSignOut={() => { setMobileSheetOpen(false); setShowSignOutDialog(true); }}
+                  onNavigate={(dest) => {
+                    setMobileSheetOpen(false);
+                    startLoading(dest);
+                  }}
+                  onSignOut={() => {
+                    setMobileSheetOpen(false);
+                    setShowSignOutDialog(true);
+                  }}
                 />
               </SheetContent>
             </Sheet>
@@ -617,18 +662,21 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
             <Breadcrumb pathname={pathname} />
           </div>
 
-          {/* Right section */}
-          <div className="flex items-center gap-3">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             {fileName && pathname === EXCEL_WORKSPACE_PATH && (
-              <div className="hidden sm:flex items-center gap-2 text-xs text-muted-foreground bg-primary/5 border border-primary/15 px-3 py-1.5 rounded-lg">
-                <Database className="w-3 h-3 text-primary" />
-                <span className="font-medium truncate max-w-[180px]">{fileName}</span>
+              <div className="hidden items-center gap-2 rounded-lg border border-primary/15 bg-primary/5 px-3 py-1.5 text-xs text-muted-foreground sm:flex">
+                <Database className="size-3 text-primary" aria-hidden="true" />
+                <span className="max-w-[180px] truncate font-medium">{fileName}</span>
               </div>
             )}
-            <div className="h-6 w-px bg-border/60" />
-            {/* Avatar */}
+            <Button variant="ghost" size="sm" asChild className="hidden text-muted-foreground sm:inline-flex">
+              <a href={WEBSITE_URL} target="_blank" rel="noopener noreferrer">
+                <Globe className="size-4" aria-hidden="true" />
+                Website
+              </a>
+            </Button>
             <div
-              className="w-8 h-8 rounded-full bg-gradient-to-tr from-primary to-primary/60 flex items-center justify-center text-xs font-bold text-primary-foreground shadow"
+              className="flex size-8 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground"
               title={user ? `${user.name} · ${roleLabel(user)}` : undefined}
               role="img"
               aria-label={user ? user.name : "Người dùng"}
@@ -640,19 +688,17 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
 
         {/* Content Area */}
         <div className="flex-1 overflow-y-auto">
-          <div className="p-4 sm:p-6 md:p-8 pb-bottom-nav md:pb-8 max-w-[1600px] mx-auto space-y-8">
-            {children}
-          </div>
+          <div className="w-full space-y-6 p-4 pb-bottom-nav sm:p-6 md:pb-8 lg:p-8">{children}</div>
         </div>
       </main>
 
       {/* ── Mobile Bottom Navigation ───────────────────────────────────── */}
       <nav
-        className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-card/95 backdrop-blur-lg border-t border-border/60 flex items-stretch h-[calc(var(--bottom-nav-h)+env(safe-area-inset-bottom,0px))] pb-safe shadow-2xl shadow-black/20"
+        className="pb-safe fixed bottom-0 left-0 right-0 z-50 flex h-[calc(var(--bottom-nav-h)+env(safe-area-inset-bottom,0px))] items-stretch border-t border-border bg-card/95 shadow-2xl shadow-black/10 backdrop-blur-lg md:hidden"
         aria-label="Điều hướng nhanh"
       >
-        {navMobile.map(item => {
-          const active = pathname === item.href;
+        {navMobile.map((item) => {
+          const active = isActivePath(pathname, item.href);
           return (
             <Link
               key={item.href}
@@ -661,26 +707,24 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
                 if (!active) startLoading(item.href);
               }}
               className={cn(
-                "touch-target flex-1 flex flex-col items-center justify-center gap-1 transition-colors text-xs font-medium relative cursor-pointer",
+                "touch-target relative flex flex-1 cursor-pointer flex-col items-center justify-center gap-1 text-xs font-medium transition-colors",
                 active ? "text-primary" : "text-muted-foreground hover:text-foreground"
               )}
               aria-current={active ? "page" : undefined}
             >
-              <item.icon className={cn("w-5 h-5", active && "text-primary")} />
+              <item.icon className="size-5" aria-hidden="true" />
               <span>{item.label}</span>
-              {active && (
-                <span className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 bg-primary rounded-b-full" />
-              )}
+              {active && <span className="absolute left-1/2 top-0 h-0.5 w-8 -translate-x-1/2 rounded-b-full bg-primary" />}
             </Link>
           );
         })}
-        {/* Extra: Mobile menu for full nav access */}
         <button
-          className="touch-target flex-1 flex flex-col items-center justify-center gap-1 transition-colors text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+          type="button"
+          className="touch-target flex flex-1 cursor-pointer flex-col items-center justify-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
           onClick={() => setMobileSheetOpen(true)}
           aria-label="Tất cả menu"
         >
-          <Menu className="w-5 h-5" />
+          <Menu className="size-5" aria-hidden="true" />
           <span>Thêm</span>
         </button>
       </nav>
@@ -690,9 +734,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Đăng xuất?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Bạn có chắc muốn đăng xuất khỏi AVS-TEK Catalog Manager?
-            </AlertDialogDescription>
+            <AlertDialogDescription>Bạn có chắc muốn đăng xuất khỏi AVS-TEK Content Manager?</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Huỷ</AlertDialogCancel>

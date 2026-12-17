@@ -50,6 +50,8 @@ export interface NewProductRow {
   item: string;
   category: string;
   imageCount: number;
+  /** The row's image URLs (sheet order), for the image picker. */
+  images: string[];
   hasSpecs: boolean;
   hasOverview: boolean;
 }
@@ -160,6 +162,7 @@ function toNewProductRow(row: BrandSheetRow): NewProductRow {
     item: (row.values["product (item)"] || "").trim(),
     category: (row.values["Category"] || "").trim(),
     imageCount: rowImageUrls(row).length,
+    images: rowImageUrls(row),
     hasSpecs: hasContent(row.values["Technical Specifications"]),
     hasOverview: hasContent(row.values["Product Overview"]),
   };
@@ -236,20 +239,40 @@ function rowToProduct(row: BrandSheetRow, cmsBrandId: string): WixProduct {
   return product;
 }
 
+/**
+ * The user's image pick, restricted to the row's own URLs (never an arbitrary
+ * URL from the client), in the order given: the first one is the main image.
+ * undefined = no pick made, use every image of the row.
+ */
+function pickedImageUrls(row: BrandSheetRow, picked: string[] | undefined): string[] | undefined {
+  if (!picked) return undefined;
+  const own = new Set(rowImageUrls(row));
+  return [...new Set(picked)].filter((u) => own.has(u));
+}
+
 /** Uploads the row's image URLs to Wix Media; names follow Image Sync ("<Title>", "<Title>-2"). */
-async function uploadImages(row: BrandSheetRow, title: string, mediaFolder: string, errors: string[]): Promise<string[]> {
-  // Images for this product may already be on Wix Media (a previous run, or a
-  // manual Image Sync upload): never duplicate them, attach the existing ones
-  // instead (main = index 0/1, then -2, -3 ... like Image Sync).
-  const existing = await findMediaFilesByProductName(title, "IMAGE");
-  if (existing.length > 0) {
-    return existing
-      .map((f) => ({ f, index: parseImageName(f.displayName).index }))
-      .sort((a, b) => a.index - b.index)
-      .map(({ f }) => `wix:image://v1/${f.id}/${encodeURIComponent(f.displayName)}`);
+async function uploadImages(
+  row: BrandSheetRow,
+  title: string,
+  mediaFolder: string,
+  errors: string[],
+  picked: string[] | undefined
+): Promise<string[]> {
+  // No pick made: images for this product may already be on Wix Media (a
+  // previous run, or a manual Image Sync upload): never duplicate them, attach
+  // the existing ones instead (main = index 0/1, then -2, -3 ... like Image Sync).
+  // A pick made by the user is uploaded as chosen.
+  if (!picked) {
+    const existing = await findMediaFilesByProductName(title, "IMAGE");
+    if (existing.length > 0) {
+      return existing
+        .map((f) => ({ f, index: parseImageName(f.displayName).index }))
+        .sort((a, b) => a.index - b.index)
+        .map(({ f }) => `wix:image://v1/${f.id}/${encodeURIComponent(f.displayName)}`);
+    }
   }
 
-  const urls = rowImageUrls(row).filter((u) => {
+  const urls = (picked ?? rowImageUrls(row)).filter((u) => {
     if (isFetchableImageUrl(u)) return true;
     errors.push(`${u}: URL ảnh không hợp lệ`);
     return false;
@@ -269,11 +292,15 @@ async function uploadImages(row: BrandSheetRow, title: string, mediaFolder: stri
   return wixUrls;
 }
 
-/** Inserts one sheet row as a new CMS product. Skips it when the CMS already has it. */
+/**
+ * Inserts one sheet row as a new CMS product. Skips it when the CMS already has it.
+ * `images`: the user's pick of the row's image URLs (first = main); omit to use all.
+ */
 export async function uploadNewProductRow(
   row: BrandSheetRow,
   cmsBrandId: string,
-  mediaFolder: string
+  mediaFolder: string,
+  images?: string[]
 ): Promise<UploadRowResult> {
   const product = rowToProduct(row, cmsBrandId);
   const result: UploadRowResult = {
@@ -311,7 +338,7 @@ export async function uploadNewProductRow(
 
   // The product exists now; an image failure only adds a note to the result.
   try {
-    const wixUrls = await uploadImages(row, product.Title, mediaFolder, result.errors);
+    const wixUrls = await uploadImages(row, product.Title, mediaFolder, result.errors, pickedImageUrls(row, images));
     result.imagesUploaded = wixUrls.length;
     if (wixUrls.length > 0 && result.cmsId) {
       const patch = await updateProductImages(result.cmsId, PRODUCT_COLLECTION, wixUrls[0], wixUrls);

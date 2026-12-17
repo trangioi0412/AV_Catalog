@@ -17,8 +17,34 @@ import {
   naturalKey,
   parseRowTargets,
   readBrandRows,
+  sharedImageUrls,
   updateBrandRow,
 } from "./brandSheets";
+
+describe("sharedImageUrls", () => {
+  const banner = "https://maker.example/banner.jpg";
+  const tab = (n: number, withBanner: number) => [
+    ["Category", "Product", "Title", "product (item)", "image", "Brand"],
+    ...Array.from({ length: n }, (_, i) => [
+      "Cat",
+      "",
+      `P${i}`,
+      `M${i}`,
+      [`https://maker.example/p${i}.jpg`, ...(i < withBanner ? [banner] : [])].join("\n"),
+      "Brand",
+    ]),
+  ];
+
+  it("flags a banner present in at least half the rows", () => {
+    expect([...sharedImageUrls(tab(10, 10))]).toEqual([banner]);
+    expect([...sharedImageUrls(tab(10, 5))]).toEqual([banner]);
+  });
+
+  it("keeps images used by few rows or in tiny tabs", () => {
+    expect(sharedImageUrls(tab(10, 4)).size).toBe(0);
+    expect(sharedImageUrls(tab(4, 4)).size).toBe(0);
+  });
+});
 
 const HEADER = ["Category", "Product", "Title", "product (item)", "image", "Brand"];
 const TAB_VALUES = [

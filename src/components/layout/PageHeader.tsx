@@ -27,7 +27,7 @@ export function PageHeader({
   actions,
   icon,
   className,
-  gradient = true,
+  gradient = false,
 }: PageHeaderProps) {
   return (
     <div
@@ -36,16 +36,16 @@ export function PageHeader({
         className
       )}
     >
-      <div className="flex items-start gap-3 min-w-0">
+      <div className="flex items-center gap-3.5 min-w-0">
         {icon && (
-          <div className="p-2.5 rounded-xl bg-primary/10 border border-primary/20 text-primary shrink-0 mt-0.5" aria-hidden="true">
+          <div className="flex size-11 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm shadow-primary/25 shrink-0" aria-hidden="true">
             {icon}
           </div>
         )}
         <div className="min-w-0">
           <h1
             className={cn(
-              "text-xl sm:text-2xl font-bold tracking-tight leading-tight text-balance",
+              "text-xl sm:text-2xl font-bold tracking-tight leading-tight text-balance text-foreground",
               gradient && "text-gradient-brand"
             )}
           >

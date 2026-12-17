@@ -36,12 +36,12 @@ export const viewport: Viewport = {
 
 export const metadata: Metadata = {
   title: {
-    default: "AVS-TEK Catalog Manager",
-    template: "%s | AVS-TEK Catalog",
+    default: "AVS-TEK Content Manager",
+    template: "%s | AVS-TEK Content Manager",
   },
   description:
-    "Hệ thống quản lý catalog sản phẩm AV chuyên nghiệp — upload, validate, enrich và đồng bộ lên Wix Studio CMS.",
-  keywords: ["AV catalog", "product management", "Wix CMS", "catalog upload"],
+    "Quản lý nội dung website AVS-TEK trên Wix: sản phẩm, brand, tin tức, giải pháp, dự án và sự kiện.",
+  keywords: ["AVS-TEK", "content manager", "Wix CMS"],
   robots: { index: false, follow: false }, // internal admin tool
 };
 

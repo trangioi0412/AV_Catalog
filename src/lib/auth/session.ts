@@ -7,7 +7,7 @@
  *    ES256 token (iss = PORTAL_URL, aud = "av-catalog") plus `next` to
  *    /api/auth/callback.
  * 3. The callback verifies that token with the portal's PUBLIC key and swaps it
- *    for this site's own 8-hour session cookie: an HS256 JWT signed with
+ *    for this site's own 400-day session cookie: an HS256 JWT signed with
  *    CATALOG_SESSION_SECRET (aud = "av-catalog-session"). The portal never
  *    knows that secret and this site never holds the portal's private key.
  *
@@ -20,7 +20,11 @@ import type { NextRequest } from "next/server";
 import { forRequestHost } from "./networkUrl";
 
 export const SESSION_COOKIE = "catalog_session";
-export const SESSION_TTL_SECONDS = 60 * 60 * 8;
+/**
+ * 400 days: effectively "never expires". Browsers cap cookie Max-Age at
+ * 400 days (RFC 6265bis), so a longer value would be clamped anyway.
+ */
+export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 400;
 
 const SSO_AUDIENCE = "av-catalog";
 const SESSION_AUDIENCE = "av-catalog-session";

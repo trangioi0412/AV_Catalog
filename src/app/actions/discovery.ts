@@ -2,7 +2,6 @@
 
 import { requireUser } from "@/lib/auth/guard";
 import { revalidatePath } from "next/cache";
-import { runProductDiscovery, stopProductDiscovery } from "@/lib/services/discoveryEngine";
 import { readSheet, getSystemConfig, updateSystemConfig } from "@/lib/services/googleSheets";
 import { getActiveBrands, getAllProducts, getActiveBrandsCached, getAllProductsCached, invalidateAdminCmsCache, insertProduct, WixBrand, WixProduct, isValidProductImageFormat, isProductImageAccessible, compareProductWithCms, CmsCompareResult, updateCmsProductFields } from "@/lib/services/wixCms";
 import { getProductDocumentEntries, hasProductDocument } from "@/lib/utils/documentFields";
@@ -83,43 +82,6 @@ export interface PendingProduct {
   brandName?: string;
   status?: string;
   notes?: string;
-}
-
-export interface SyncLogEntry {
-  timestamp: string;
-  level: "INFO" | "WARNING" | "ERROR";
-  message: string;
-  brand?: string;
-  details?: string;
-}
-
-/**
- * Runs the product discovery scan manually.
- */
-export async function runDiscoveryAction(brandId?: string) {
-  try {
-    await requireUser("editor");
-    const result = await runProductDiscovery(brandId);
-    
-    // Clear route cache so dashboard and queues update
-    revalidatePath("/");
-    revalidatePath("/admin/discovery");
-    revalidatePath("/admin/scanner");
-
-    return {
-      success: true,
-      totalScanned: result.totalScanned,
-      totalNew: result.totalNew,
-      logs: result.logs,
-    };
-  } catch (err) {
-    console.error("Discovery action failed:", err);
-    return {
-      success: false,
-      error: (err as Error).message,
-      logs: [`[ERROR] Scan failed: ${(err as Error).message}`],
-    };
-  }
 }
 
 /**
@@ -216,31 +178,6 @@ export async function getDashboardStatsAction(): Promise<DashboardStats> {
       lastSync: "",
       isImageSearchEnabled: true,
     };
-  }
-}
-
-/**
- * Fetches recent logs from the Sync_Logs sheet.
- */
-export async function getDiscoveryLogsAction(limit = 50): Promise<SyncLogEntry[]> {
-  await requireUser("viewer");
-  try {
-    const rows = await readSheet("Sync_Logs");
-    if (rows.length <= 1) return [];
-
-    // Columns: Timestamp, Level, Message, Brand
-    const logs = rows.slice(1).map((row) => ({
-      timestamp: row[0] || "",
-      level: row[1] || "INFO",
-      message: row[2] || "",
-      brand: row[3] || "",
-    }));
-
-    // Sort descending by timestamp
-    return logs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()).slice(0, limit);
-  } catch (err) {
-    console.error("Failed to fetch logs:", err);
-    return [];
   }
 }
 
@@ -529,20 +466,6 @@ export async function pullCmsCatalogAction(): Promise<
   } catch (err) {
     console.error("[pullCmsCatalogAction] Failed:", err);
     return { success: false, error: err instanceof Error ? err.message : String(err) };
-  }
-}
-
-/**
- * Stops the active product discovery scanner.
- */
-export async function stopDiscoveryAction() {
-  try {
-    await requireUser("editor");
-    stopProductDiscovery();
-    return { success: true };
-  } catch (err) {
-    console.error("Failed to stop discovery scan:", err);
-    return { success: false, error: (err as Error).message };
   }
 }
 

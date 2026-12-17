@@ -39,7 +39,9 @@ export async function GET(request: NextRequest) {
  * Body:
  *   { tab, action: "brand", brandName }                     -> create the Wix brand if missing
  *   { tab, action: "products", cmsBrandId, mediaFolder,
- *     rows: [{ rowNumber, key }] }                          -> insert those rows into Import1
+ *     rows: [{ rowNumber, key }], images?: string[] }       -> insert those rows into Import1
+ *                                                             (images: picked image URLs of the
+ *                                                             row, first = main; omit = all)
  *   { tab, action: "av-check", brandName,
  *     rows: [{ rowNumber, key }] }                          -> AI: is each row an AV product?
  */
@@ -76,9 +78,12 @@ export async function POST(request: NextRequest) {
       if (targets.length === 0 || targets.length > MAX_ROWS_PER_CALL) {
         return NextResponse.json({ detail: `Gửi 1-${MAX_ROWS_PER_CALL} dòng mỗi lần` }, { status: 400 });
       }
+      const images = Array.isArray(body.images)
+        ? body.images.filter((u: unknown): u is string => typeof u === "string")
+        : undefined;
       const rows = await getBrandRowsByNumber(tab, targets);
       const results = [];
-      for (const row of rows) results.push(await uploadNewProductRow(row, cmsBrandId, mediaFolder));
+      for (const row of rows) results.push(await uploadNewProductRow(row, cmsBrandId, mediaFolder, images));
       return NextResponse.json({ results });
     }
 

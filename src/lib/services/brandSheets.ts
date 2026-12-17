@@ -211,12 +211,47 @@ async function requireBrandTab(tab: string): Promise<{ sheetId: number; values: 
   return { sheetId: found.sheetId, values };
 }
 
+const SHARED_IMAGE_MIN_ROWS = 5;
+
+function imageUrlsOf(cell: string | undefined): string[] {
+  return [...new Set((cell || "").split(/\r?\n/).map((u) => u.trim()).filter(Boolean))];
+}
+
+/**
+ * Image URLs that sit in at least half of a tab's product rows (and in at
+ * least SHARED_IMAGE_MIN_ROWS of them). The crawler sometimes picks up the
+ * manufacturer site's header/footer banners: hyn-net had the same 3
+ * poeswitch.net banners in all 119 rows. A real product photo is never
+ * shared by half a catalog, so these are dropped before upload.
+ */
+export function sharedImageUrls(values: string[][]): Set<string> {
+  const col = values[0]?.indexOf("image") ?? -1;
+  if (col < 0) return new Set();
+  const dataRows = values.slice(1).filter((raw) => raw.some((c) => (c || "").trim()));
+  const threshold = Math.max(SHARED_IMAGE_MIN_ROWS, Math.ceil(dataRows.length / 2));
+  const counts = new Map<string, number>();
+  for (const raw of dataRows) {
+    for (const url of imageUrlsOf(raw[col])) counts.set(url, (counts.get(url) || 0) + 1);
+  }
+  return new Set([...counts].filter(([, n]) => n >= threshold).map(([url]) => url));
+}
+
+/** Read-side record with shared banner images removed from "image" (never written back). */
+function toProductRecord(header: string[], raw: string[], shared: Set<string>): Record<string, string> {
+  const rec = toRecord(header, raw);
+  if (shared.size > 0 && rec["image"]) {
+    rec["image"] = imageUrlsOf(rec["image"]).filter((u) => !shared.has(u)).join("\n");
+  }
+  return rec;
+}
+
 function toBrandRows(values: string[][]): BrandSheetRow[] {
   const header = values[0];
+  const shared = sharedImageUrls(values);
   const rows: BrandSheetRow[] = [];
   values.slice(1).forEach((raw, i) => {
     if (!raw.some((c) => (c || "").trim())) return;
-    const rec = toRecord(header, raw);
+    const rec = toProductRecord(header, raw, shared);
     rows.push({ rowNumber: i + 2, key: naturalKey(rec), values: rec });
   });
   return rows;
@@ -329,9 +364,10 @@ export async function getBrandRowsByNumber(
   targets: { rowNumber: number; key: string }[]
 ): Promise<BrandSheetRow[]> {
   const { values } = await requireBrandTab(tab);
+  const shared = sharedImageUrls(values);
   return targets.map((t) => {
     assertRowMatches(values, t.rowNumber, t.key);
-    const rec = toRecord(values[0], values[t.rowNumber - 1]);
+    const rec = toProductRecord(values[0], values[t.rowNumber - 1], shared);
     return { rowNumber: t.rowNumber, key: t.key, values: rec };
   });
 }

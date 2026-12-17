@@ -1,0 +1,256 @@
+/**
+ * contentForms.ts
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Edit forms of the website content areas (see contentModules.ts): which
+ * fields each form shows, how they are edited, and what each area allows
+ * (create / update / delete / publish).
+ *
+ * Client-safe. The editor UI renders these definitions; the server write
+ * service (wixContentWrite.ts) validates and converts values with the same
+ * definitions, so a field added here is editable end to end.
+ *
+ * For CMS collections `key` is the Wix field key. Blog and Events forms use
+ * their own keys, which wixContentWrite.ts maps onto the Blog / Events APIs.
+ */
+
+import type { ContentModuleKey } from "./contentModules";
+
+export type FormFieldType =
+  /** Single-line text. */
+  | "text"
+  /** Multi-line plain text. */
+  | "textarea"
+  /** Wix RICH_TEXT (HTML): edited as plain paragraphs, saved as <p>…</p>. */
+  | "richtext"
+  | "number"
+  | "boolean"
+  /** Wix image: wix:image://… or an https URL; the editor can upload a file. */
+  | "image"
+  | "url"
+  /** Reference to an item of the brand collection (stores the brand _id). */
+  | "brand"
+  /** Array of { label, value } (technicalSpecifications / specEN). */
+  | "specs"
+  /** Array of { question, answer }. */
+  | "faq"
+  /** Same as "faq" but stored as a JSON string (faqEN). */
+  | "faqJson"
+  /** Date + time, edited in Vietnam time, stored as an ISO string. */
+  | "datetime"
+  /**
+   * Blog post body (Ricos): edited as blocks of paragraphs, headings, images
+   * and spacers. Blocks the app cannot edit (video, lists, tables…) are kept.
+   */
+  | "blocks";
+
+export interface FormField {
+  key: string;
+  label: string;
+  type: FormFieldType;
+  required?: boolean;
+  maxLength?: number;
+  placeholder?: string;
+  help?: string;
+  /** Span both columns of the form grid. */
+  wide?: boolean;
+  /** Boolean fields: initial state of a new item. */
+  defaultOn?: boolean;
+}
+
+export interface FormSection {
+  title: string;
+  fields: FormField[];
+}
+
+export interface ContentCapabilities {
+  create: boolean;
+  update: boolean;
+  delete: boolean;
+  /** Draft → live and back (Blog: publish / revert to draft; Events: publish / cancel). */
+  publish: boolean;
+}
+
+export interface ContentForm {
+  capabilities: ContentCapabilities;
+  sections: FormSection[];
+  /** Shown above the form, e.g. "saving publishes immediately". */
+  note?: string;
+}
+
+const CMS_LIVE_NOTE = "Collection này không có chế độ nháp: lưu xong là nội dung hiện ngay trên website.";
+const CMS_CAPS: ContentCapabilities = { create: true, update: true, delete: true, publish: false };
+
+export const CONTENT_FORMS: Partial<Record<ContentModuleKey, ContentForm>> = {
+  products: {
+    capabilities: CMS_CAPS,
+    note: CMS_LIVE_NOTE,
+    sections: [
+      {
+        title: "Thông tin chung",
+        fields: [
+          { key: "title", label: "Tên sản phẩm", type: "text", required: true, maxLength: 300, wide: true },
+          { key: "product", label: "Model / Mã sản phẩm", type: "text", maxLength: 200 },
+          { key: "brand", label: "Brand", type: "brand" },
+          { key: "series", label: "Series", type: "text", maxLength: 200 },
+          { key: "category", label: "Danh mục", type: "text", maxLength: 300 },
+        ],
+      },
+      {
+        title: "Nội dung",
+        fields: [
+          { key: "shortDescription", label: "Mô tả ngắn", type: "textarea", wide: true },
+          { key: "productOverview", label: "Tổng quan sản phẩm", type: "textarea", wide: true },
+          { key: "mainFeature", label: "Tính năng chính", type: "textarea", wide: true, help: "Mỗi tính năng một dòng." },
+        ],
+      },
+      {
+        title: "Hình ảnh & tài liệu",
+        fields: [
+          { key: "image", label: "Ảnh chính", type: "image" },
+          { key: "altText", label: "Alt text ảnh", type: "text", maxLength: 300 },
+          { key: "datasheet", label: "Link datasheet", type: "url", wide: true },
+        ],
+      },
+      {
+        title: "Thông số kỹ thuật",
+        fields: [
+          { key: "technicalSpecifications", label: "Thông số (Tiếng Việt)", type: "specs", wide: true },
+          { key: "specEN", label: "Thông số (English)", type: "specs", wide: true },
+        ],
+      },
+      {
+        title: "FAQ",
+        fields: [
+          { key: "faq", label: "FAQ (Tiếng Việt)", type: "faq", wide: true },
+          { key: "faqEN", label: "FAQ (English)", type: "faqJson", wide: true },
+        ],
+      },
+      {
+        title: "SEO",
+        fields: [
+          { key: "metaTitle", label: "Meta title", type: "text", maxLength: 70, help: "Nên dưới 60 ký tự." },
+          { key: "metaDescription", label: "Meta description", type: "textarea", maxLength: 320, help: "Nên 120–160 ký tự." },
+        ],
+      },
+    ],
+  },
+
+  brands: {
+    capabilities: CMS_CAPS,
+    note: CMS_LIVE_NOTE,
+    sections: [
+      {
+        title: "Thông tin brand",
+        fields: [
+          { key: "title", label: "Tên hiển thị", type: "text", required: true, maxLength: 120 },
+          { key: "name", label: "Tên viết hoa", type: "text", maxLength: 120, placeholder: "VD: SHURE" },
+          { key: "id", label: "Mã brand", type: "text", maxLength: 120, help: "Dùng để khớp brand với sản phẩm." },
+          { key: "logo", label: "Logo", type: "image" },
+        ],
+      },
+    ],
+  },
+
+  solutions: {
+    capabilities: CMS_CAPS,
+    note: CMS_LIVE_NOTE,
+    sections: [
+      {
+        title: "Thông tin giải pháp",
+        fields: [
+          { key: "stackName", label: "Tên giải pháp", type: "text", required: true, maxLength: 200, wide: true },
+          { key: "vertical", label: "Lĩnh vực", type: "text", maxLength: 200 },
+          { key: "targetCustomer", label: "Khách hàng mục tiêu", type: "text", maxLength: 300 },
+          { key: "valueRange", label: "Ngân sách (USD)", type: "text", maxLength: 100 },
+          { key: "displayOrder", label: "Thứ tự hiển thị", type: "number" },
+          { key: "isActive", label: "Đang hiển thị", type: "boolean", defaultOn: true },
+          { key: "ctaText", label: "Nút kêu gọi (CTA)", type: "text", maxLength: 200 },
+        ],
+      },
+      {
+        title: "Nội dung",
+        fields: [
+          { key: "shortDescription", label: "Mô tả ngắn", type: "textarea", wide: true },
+          { key: "problemSolved", label: "Vấn đề giải quyết", type: "richtext", wide: true },
+          { key: "componentsList", label: "Thiết bị đa hãng", type: "richtext", wide: true },
+          { key: "keyOutcomes", label: "Kết quả chính", type: "richtext", wide: true },
+        ],
+      },
+    ],
+  },
+
+  projects: {
+    capabilities: CMS_CAPS,
+    note: CMS_LIVE_NOTE,
+    sections: [
+      {
+        title: "Thông tin dự án",
+        fields: [
+          { key: "title", label: "Tên dự án", type: "text", required: true, maxLength: 300, wide: true },
+          { key: "location", label: "Địa điểm", type: "text", maxLength: 200 },
+          { key: "solution", label: "Giải pháp", type: "text", maxLength: 200 },
+          { key: "brand", label: "Thương hiệu thiết bị", type: "text", maxLength: 500, wide: true, help: "Phân cách bằng dấu phẩy." },
+          { key: "stt", label: "Số thứ tự", type: "number" },
+          { key: "image", label: "Ảnh đại diện", type: "image" },
+        ],
+      },
+      {
+        title: "Nội dung",
+        fields: [
+          { key: "shortDescription", label: "Mô tả ngắn", type: "textarea", wide: true },
+          { key: "application", label: "Thông tin khách hàng", type: "textarea", wide: true },
+          { key: "applicationPro", label: "Ứng dụng", type: "textarea", wide: true },
+          { key: "describe", label: "Mô tả chi tiết", type: "textarea", wide: true },
+        ],
+      },
+    ],
+  },
+
+  news: {
+    capabilities: { create: true, update: true, delete: true, publish: true },
+    sections: [
+      {
+        title: "Bài viết",
+        fields: [
+          { key: "title", label: "Tiêu đề", type: "text", required: true, maxLength: 200, wide: true },
+          { key: "excerpt", label: "Đoạn trích", type: "textarea", maxLength: 500, wide: true, help: "Để trống: Wix tự tạo từ nội dung." },
+          { key: "coverImage", label: "Ảnh bìa", type: "image" },
+          {
+            key: "content",
+            label: "Nội dung",
+            type: "blocks",
+            wide: true,
+            help: "Thêm đoạn văn, tiêu đề, ảnh và khoảng trống; dùng mũi tên để đổi thứ tự. Video, danh sách, bảng… được giữ nguyên, sửa trên Wix.",
+          },
+        ],
+      },
+    ],
+  },
+
+  events: {
+    capabilities: { create: true, update: true, delete: true, publish: true },
+    note: "Sự kiện tạo mới ở trạng thái Nháp; bấm Public để hiện trên website. Đã public thì không quay lại nháp được, chỉ có thể huỷ sự kiện.",
+    sections: [
+      {
+        title: "Sự kiện",
+        fields: [
+          { key: "title", label: "Tên sự kiện", type: "text", required: true, maxLength: 120, wide: true },
+          { key: "shortDescription", label: "Mô tả ngắn", type: "textarea", maxLength: 500, wide: true },
+          { key: "startDate", label: "Bắt đầu", type: "datetime", required: true },
+          { key: "endDate", label: "Kết thúc", type: "datetime", required: true },
+          { key: "locationName", label: "Tên địa điểm", type: "text", required: true, maxLength: 200 },
+          { key: "address", label: "Địa chỉ", type: "text", maxLength: 500 },
+          { key: "mainImage", label: "Ảnh sự kiện", type: "image" },
+        ],
+      },
+    ],
+  },
+};
+
+export function getContentForm(key: ContentModuleKey): ContentForm | undefined {
+  return CONTENT_FORMS[key];
+}
+
+export function formFields(form: ContentForm): FormField[] {
+  return form.sections.flatMap((s) => s.fields);
+}

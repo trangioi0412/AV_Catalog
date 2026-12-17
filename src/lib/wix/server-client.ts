@@ -45,26 +45,29 @@ function getHeaders(): Record<string, string> {
   };
 }
 
-/** GETs, POSTs, or PATCHes a `wix-data/v2` sub-path (e.g. "items/query", "items/{id}", "collections") with server-side auth. `body` is omitted from the request for GET. */
-export async function wixDataFetch(subPath: string, body?: unknown, method: "GET" | "POST" | "PATCH" = "POST"): Promise<unknown> {
+export type WixHttpMethod = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+
+/** Shared request path: auth headers, timeout, typed errors. `label` names the API in error messages. */
+async function wixRequest(url: string, label: string, path: string, method: WixHttpMethod, body?: unknown): Promise<unknown> {
   const headers = getHeaders();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const sendsBody = method !== "GET" && method !== "DELETE";
   let res: Response;
   try {
-    res = await fetch(`${WIX_DATA_API}/${subPath}`, {
+    res = await fetch(url, {
       method,
       headers,
-      ...(method === "GET" ? {} : { body: JSON.stringify(body) }),
+      ...(sendsBody ? { body: JSON.stringify(body ?? {}) } : {}),
       signal: controller.signal,
       cache: "no-store",
     });
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
-      throw new WixServerClientError(`Wix Data API request timed out: ${subPath}`, 504, "TIMEOUT");
+      throw new WixServerClientError(`${label} request timed out: ${path}`, 504, "TIMEOUT");
     }
     throw new WixServerClientError(
-      `Wix Data API network error: ${err instanceof Error ? err.message : String(err)}`,
+      `${label} network error: ${err instanceof Error ? err.message : String(err)}`,
       502,
       "NETWORK_ERROR"
     );
@@ -77,7 +80,20 @@ export async function wixDataFetch(subPath: string, body?: unknown, method: "GET
     // Wix's own per-minute quota (e.g. WDE0014) — distinct from a generic upstream failure
     // so callers writing many items in a batch can retry it instead of giving up outright.
     const code: WixServerClientErrorCode = res.status === 429 ? "RATE_LIMITED" : "UPSTREAM_ERROR";
-    throw new WixServerClientError(`Wix Data API error ${res.status} for ${subPath}: ${text}`, res.status, code);
+    throw new WixServerClientError(`${label} error ${res.status} for ${path}: ${text}`, res.status, code);
   }
   return res.json();
+}
+
+/** Calls a `wix-data/v2` sub-path (e.g. "items/query", "items/{id}", "collections") with server-side auth. No body is sent for GET or DELETE. */
+export async function wixDataFetch(subPath: string, body?: unknown, method: WixHttpMethod = "POST"): Promise<unknown> {
+  return wixRequest(`${WIX_DATA_API}/${subPath}`, "Wix Data API", subPath, method, body);
+}
+
+/**
+ * Calls any other Wix REST API under https://www.wixapis.com (e.g. "blog/v3/draft-posts",
+ * "events/v3/events/{id}/publish") with the same server-side auth.
+ */
+export async function wixApiFetch(path: string, method: WixHttpMethod, body?: unknown): Promise<unknown> {
+  return wixRequest(`https://www.wixapis.com/${path.replace(/^\//, "")}`, "Wix API", path, method, body);
 }
