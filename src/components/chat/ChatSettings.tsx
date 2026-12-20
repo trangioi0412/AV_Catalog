@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { CheckCircle2, CircleAlert, History, Link2, Loader2, MailPlus, Plug, PlugZap, Send, Trash2 } from "lucide-react";
+import { Bot, CheckCircle2, CircleAlert, History, Link2, Loader2, MailPlus, Plug, PlugZap, Send, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -26,8 +26,13 @@ import {
   importHistoryAction,
   listRecipientsAction,
   removeRecipientAction,
+  getAiSettingsAction,
   sendTestEmailAction,
+  setAiAutoReplyAction,
   setRecipientActiveAction,
+  testAdvisorAction,
+  type AdvisorView,
+  type AiSettingsView,
   type ConnectionView,
 } from "@/app/actions/chat";
 import type { ImportResult, NotifyRecipient } from "@/lib/services/wixChat";
@@ -61,11 +66,22 @@ export function ChatSettings() {
   const [adding, setAdding] = useState(false);
   const [testing, setTesting] = useState(false);
   const [removing, setRemoving] = useState<NotifyRecipient | null>(null);
+  const [ai, setAi] = useState<AiSettingsView | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [savingAi, setSavingAi] = useState(false);
+  const [confirmAi, setConfirmAi] = useState(false);
+  const [question, setQuestion] = useState("");
+  const [testingAi, setTestingAi] = useState(false);
+  const [answer, setAnswer] = useState<AdvisorView | null>(null);
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<ImportResult | null>(null);
 
   const load = useCallback(async () => {
-    const [c, r] = await Promise.all([getConnectionAction(), listRecipientsAction()]);
+    const [c, r, a] = await Promise.all([getConnectionAction(), listRecipientsAction(), getAiSettingsAction()]);
+    if (a.ok) {
+      setAi(a.data);
+      setAiError(null);
+    } else setAiError(a.error);
     if (c.ok) {
       setConn(c.data);
       setConnError(null);
@@ -125,6 +141,30 @@ export function ChatSettings() {
       return;
     }
     setRecipients((list) => list?.filter((x) => x.id !== r.id) ?? list);
+  }
+
+  async function saveAi(enabled: boolean) {
+    setSavingAi(true);
+    const res = await setAiAutoReplyAction(enabled);
+    setSavingAi(false);
+    if (!res.ok) {
+      toast.error(res.error, { duration: 10000 });
+      return;
+    }
+    setAi((a) => (a ? { ...a, aiAutoReply: res.data } : a));
+    toast.success(res.data ? "AI sẽ tự trả lời tin nhắn mới của khách." : "Đã tắt AI tự trả lời.");
+  }
+
+  async function runTest(e: React.FormEvent) {
+    e.preventDefault();
+    setTestingAi(true);
+    const res = await testAdvisorAction(question);
+    setTestingAi(false);
+    if (!res.ok) {
+      toast.error(res.error, { duration: 10000 });
+      return;
+    }
+    setAnswer(res.data);
   }
 
   async function runImport() {
@@ -276,6 +316,106 @@ export function ChatSettings() {
       </section>
 
       <section className="rounded-xl border bg-card p-5 shadow-sm xl:col-span-2">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <h2 className="flex items-center gap-2 text-base font-semibold">
+              <Bot className="size-5 text-primary" aria-hidden="true" /> Trợ lý AI tư vấn sản phẩm
+            </h2>
+            <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
+              AI đọc tin nhắn của khách, tìm trong danh mục sản phẩm trên website và trả lời chỉ bằng thông số có trong database, kèm link sản phẩm.
+              AI không báo giá, tồn kho hay thời gian giao hàng; yêu cầu khác hoặc khi không chắc chắn, AI báo khách là nhân viên sẽ liên hệ. Mỗi tin AI
+              gửi đều ghi rõ là trợ lý AI. Khi nhân viên trả lời một hội thoại, AI tự tắt ở hội thoại đó.
+            </p>
+          </div>
+          {ai && (
+            <label className="flex items-center gap-3 rounded-lg border px-3 py-2">
+              <span className="text-sm font-medium">Tự động trả lời khách</span>
+              <Switch
+                checked={ai.aiAutoReply}
+                onCheckedChange={(v) => (v ? setConfirmAi(true) : void saveAi(false))}
+                disabled={!ai.configured || savingAi}
+                aria-label="AI tự động trả lời khách"
+              />
+            </label>
+          )}
+        </div>
+
+        {aiError && <p className="mt-4 rounded-md bg-destructive/10 p-3 text-sm text-destructive">{aiError}</p>}
+        {ai && (
+          <ul className="mt-4 space-y-3">
+            <StatusRow
+              ok={ai.configured}
+              label="Mô hình AI"
+              detail={ai.configured ? `${ai.provider === "ollama" ? "Ollama" : "Gemini"} · ${ai.model}` : "Chưa cấu hình: đặt GEMINI_API_KEY trên server."}
+            />
+            <StatusRow
+              ok={ai.aiAutoReply && !!connected}
+              label="Tự động trả lời"
+              detail={
+                !ai.aiAutoReply
+                  ? "Đang tắt. Hãy thử vài câu hỏi bên dưới trước khi bật."
+                  : connected
+                    ? "Đang bật: AI trả lời mỗi tin mới của khách sau khoảng 8 giây."
+                    : "Đã bật nhưng chưa kết nối Wix Chat, nên chưa có tin nào đến."
+              }
+            />
+          </ul>
+        )}
+
+        <form onSubmit={runTest} className="mt-5 space-y-2">
+          <Label htmlFor="ai-test">Thử AI (không gửi cho khách)</Label>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+            <textarea
+              id="ai-test"
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              rows={2}
+              maxLength={2000}
+              placeholder="Ví dụ: Mình cần switch PoE công nghiệp 8 cổng lắp ngoài trời, chống nước"
+              className="min-h-11 flex-1 resize-y rounded-md border bg-background px-3 py-2 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            />
+            <Button type="submit" disabled={testingAi || !question.trim() || !ai?.configured} className="h-11">
+              {testingAi ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Sparkles className="size-4" aria-hidden="true" />}
+              {testingAi ? "AI đang trả lời…" : "Thử"}
+            </Button>
+          </div>
+        </form>
+
+        {answer && (
+          <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_18rem]">
+            <div className="rounded-lg border bg-muted/30 p-4">
+              <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+                <span
+                  className={cn(
+                    "rounded-full px-2 py-0.5 font-medium",
+                    answer.action === "handoff" ? "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200" : "bg-primary/10 text-primary"
+                  )}
+                >
+                  {answer.action === "answer" ? "Tư vấn sản phẩm" : answer.action === "greeting" ? "Chào hỏi" : "Chuyển nhân viên"}
+                </span>
+                <span className="text-muted-foreground">{answer.reason}</span>
+              </div>
+              <p className="text-sm break-words whitespace-pre-wrap">{answer.message}</p>
+            </div>
+            <div className="rounded-lg border p-4">
+              <h3 className="text-xs font-medium text-muted-foreground">Sản phẩm tìm thấy trong database ({answer.candidates.length})</h3>
+              {answer.candidates.length === 0 ? (
+                <p className="mt-2 text-sm text-muted-foreground">Không có.</p>
+              ) : (
+                <ol className="mt-2 space-y-1 text-xs">
+                  {answer.candidates.map((c) => (
+                    <li key={c.id} className={cn("truncate", answer.products.some((p) => p.id === c.id) && "font-semibold text-primary")} title={c.title}>
+                      {c.code || c.title}
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="rounded-xl border bg-card p-5 shadow-sm xl:col-span-2">
         <h2 className="text-base font-semibold">Nhập hội thoại cũ từ Wix</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           Đưa các hội thoại đã có trên Wix Inbox vào danh sách, qua danh bạ (contacts) của website. Khách ẩn danh chưa để lại tên, email hay số điện
@@ -289,6 +429,7 @@ export function ChatSettings() {
           {imported && (
             <p className="text-sm text-muted-foreground" role="status">
               Đã kiểm tra {imported.scanned} liên hệ: thêm {imported.imported}, cập nhật {imported.updated}, {imported.empty} không có tin nhắn
+              {imported.deleted > 0 && `, bỏ qua ${imported.deleted} hội thoại đã xoá`}
               {imported.failed > 0 && `, ${imported.failed} lỗi`}
               {imported.truncated && " (danh bạ quá dài, mới kiểm tra một phần)"}.
             </p>
@@ -310,6 +451,29 @@ export function ChatSettings() {
             <AlertDialogCancel>Huỷ</AlertDialogCancel>
             <AlertDialogAction onClick={() => confirm && void runConnection(confirm)}>
               {confirm === "connect" ? "Kết nối" : "Ngắt kết nối"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={confirmAi} onOpenChange={setConfirmAi}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Bật AI tự trả lời khách?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Từ giờ AI sẽ tự gửi câu trả lời cho mọi tin nhắn mới trên website mà không qua người duyệt. AI chỉ dùng dữ liệu sản phẩm trong
+              database và không báo giá, nhưng vẫn có thể hiểu sai nhu cầu của khách. Nên thử vài câu hỏi ở trên trước khi bật.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Huỷ</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirmAi(false);
+                void saveAi(true);
+              }}
+            >
+              Bật
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

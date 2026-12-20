@@ -28,6 +28,8 @@ import {
   type ChatWebhookEvent,
   type WixInboxMessage,
 } from "@/lib/utils/chatMessages";
+import { toTurns } from "@/lib/utils/chatAdvisor";
+import { adviseOnChat, isChatAdvisorConfigured, type AdvisorResult } from "@/lib/services/chatAdvisor";
 
 export class ChatError extends Error {
   constructor(message: string) {
@@ -40,6 +42,7 @@ export class ChatError extends Error {
 
 const CONVERSATIONS = "AvsChatConversations";
 const NOTIFY_EMAILS = "AvsChatNotifyEmails";
+const SETTINGS = "AvsChatSettings";
 const ADMIN_ONLY = { insert: "ADMIN", update: "ADMIN", remove: "ADMIN", read: "ADMIN" };
 
 const COLLECTIONS = [
@@ -58,6 +61,17 @@ const COLLECTIONS = [
       { key: "lastDirection", displayName: "Chiều tin cuối", type: "TEXT" },
       { key: "unread", displayName: "Chưa đọc", type: "BOOLEAN" },
       { key: "notifiedAt", displayName: "Gửi mail lúc", type: "DATETIME" },
+      { key: "aiPaused", displayName: "Tắt AI tự trả lời", type: "BOOLEAN" },
+      { key: "aiRepliedAt", displayName: "AI trả lời lúc", type: "DATETIME" },
+      { key: "deletedAt", displayName: "Đã xoá lúc", type: "DATETIME" },
+    ],
+  },
+  {
+    id: SETTINGS,
+    displayName: "AVS – Cài đặt chat",
+    fields: [
+      { key: "title", displayName: "Khoá", type: "TEXT" },
+      { key: "aiAutoReply", displayName: "AI tự trả lời", type: "BOOLEAN" },
     ],
   },
   {
@@ -73,15 +87,24 @@ const COLLECTIONS = [
 
 let collectionsReady: Promise<void> | null = null;
 
-/** Creates the two admin-only collections the first time they are needed. */
+/**
+ * Creates the admin-only collections the first time they are needed, and adds
+ * fields introduced since a collection was created.
+ */
 export function ensureChatCollections(): Promise<void> {
   collectionsReady ??= (async () => {
     for (const c of COLLECTIONS) {
+      let existing: { fields?: Array<{ key?: string }> } | undefined;
       try {
-        await wixDataFetch(`collections/${c.id}`, undefined, "GET");
+        existing = ((await wixDataFetch(`collections/${c.id}`, undefined, "GET")) as { collection?: typeof existing }).collection;
       } catch (err) {
         if (!(err instanceof WixServerClientError) || err.status !== 404) throw err;
         await wixDataFetch("collections", { collection: { ...c, permissions: ADMIN_ONLY } });
+        continue;
+      }
+      const have = new Set((existing?.fields ?? []).map((f) => f.key));
+      for (const field of c.fields.filter((f) => !have.has(f.key))) {
+        await wixDataFetch("collections/create-field", { dataCollectionId: c.id, field });
       }
     }
   })().catch((err) => {
@@ -125,6 +148,11 @@ export interface ChatConversation {
   lastDirection: "in" | "out";
   unread: boolean;
   notifiedAt: string | null;
+  /** True when staff turned the AI off for this conversation, or took it over by replying. */
+  aiPaused: boolean;
+  aiRepliedAt: string | null;
+  /** Set when staff deleted the conversation from the list; cleared when the visitor writes again. */
+  deletedAt: string | null;
 }
 
 function toConversation(item: DataItem): ChatConversation {
@@ -142,16 +170,31 @@ function toConversation(item: DataItem): ChatConversation {
     lastDirection: d.lastDirection === "out" ? "out" : "in",
     unread: d.unread === true,
     notifiedAt: dateOf(d.notifiedAt),
+    aiPaused: d.aiPaused === true,
+    aiRepliedAt: dateOf(d.aiRepliedAt),
+    deletedAt: dateOf(d.deletedAt),
   };
 }
 
+/** The conversations of the list, newest first; deleted ones are left out. */
 export async function listConversations(limit = 200): Promise<ChatConversation[]> {
   await ensureChatCollections();
   const res = (await wixDataFetch("items/query", {
     dataCollectionId: CONVERSATIONS,
     query: { sort: [{ fieldName: "lastMessageAt", order: "DESC" }], paging: { limit } },
   })) as { dataItems?: DataItem[] };
-  return (res.dataItems ?? []).map(toConversation);
+  return (res.dataItems ?? []).map(toConversation).filter((c) => !c.deletedAt);
+}
+
+/**
+ * Removes a conversation from this app's list. Wix offers no way to delete an
+ * inbox conversation, so it stays in Wix Inbox; the record is kept, marked
+ * deleted, so a new message from the visitor brings the conversation back and
+ * importing earlier conversations does not.
+ */
+export async function deleteConversation(id: string): Promise<void> {
+  await ensureChatCollections();
+  await patchConversation(id, { deletedAt: wixDate(new Date().toISOString()), unread: false });
 }
 
 export async function getConversation(id: string): Promise<ChatConversation | null> {
@@ -322,24 +365,42 @@ export function syncConversations(now = Date.now()): Promise<void> {
   return run;
 }
 
-/** Sends a text reply into the visitor's chat and updates the stored conversation. */
-export async function sendReply(conv: ChatConversation, text: string): Promise<ChatMessage> {
-  let conversationId = conv.conversationId;
-  if (conv.contactId || conv.visitorId) {
-    // The id may have changed since the last message (visitor → contact merge).
-    const live = await resolveWixConversation(conv.contactId, conv.visitorId);
-    conversationId = live.id!;
-  }
+/** The live Wix conversation id of a stored conversation (it changes when a visitor becomes a contact). */
+async function liveConversationId(conv: ChatConversation): Promise<string> {
+  if (!conv.contactId && !conv.visitorId) return conv.conversationId;
+  return (await resolveWixConversation(conv.contactId, conv.visitorId)).id!;
+}
+
+/**
+ * Sends a text reply into the visitor's chat and updates the stored
+ * conversation. A reply from staff (`by: "staff"`) marks the conversation read
+ * and turns the AI off for it: a person has taken it over.
+ */
+export async function sendReply(conv: ChatConversation, text: string, by: "staff" | "ai" = "staff"): Promise<ChatMessage> {
+  const conversationId = await liveConversationId(conv);
   const res = (await wixApiFetch("inbox/v2/messages", "POST", buildReplyBody(conversationId, text))) as { message?: WixInboxMessage };
   const message = normalizeMessage(res.message ?? {});
+  const at = wixDate(message.createdDate ?? new Date().toISOString());
   await patchConversation(conv.id, {
     conversationId,
     lastMessage: message.preview || text.slice(0, 200),
-    lastMessageAt: wixDate(message.createdDate ?? new Date().toISOString()),
+    lastMessageAt: at,
     lastDirection: "out",
-    unread: false,
+    ...(by === "staff" ? { unread: false, aiPaused: true } : { aiRepliedAt: at }),
   });
   return message;
+}
+
+/** Turns the AI's automatic answers on or off for one conversation. */
+export async function setConversationAiPaused(id: string, paused: boolean): Promise<void> {
+  await ensureChatCollections();
+  await patchConversation(id, { aiPaused: paused });
+}
+
+/** The latest messages of a conversation, read from Wix, oldest first. */
+export async function recentMessages(conv: ChatConversation, limit = 20): Promise<ChatMessage[]> {
+  const { messages } = await fetchMessages(await liveConversationId(conv), limit);
+  return sortMessages(messages.map(normalizeMessage));
 }
 
 // ─── Contacts ─────────────────────────────────────────────────────────────────
@@ -423,7 +484,10 @@ export async function recordIncomingMessage(event: ChatWebhookEvent, now = new D
   let id: string;
   if (existing) {
     id = existing.id;
-    await patchConversation(id, Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)));
+    const patch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+    // A deleted conversation comes back when the visitor writes again (null removes the field).
+    if (existing.deletedAt) patch.deletedAt = null;
+    await patchConversation(id, patch);
   } else {
     id = await insertConversation(fields);
   }
@@ -443,8 +507,114 @@ export async function recordIncomingMessage(event: ChatWebhookEvent, now = new D
       lastDirection: "in",
       unread: true,
       notifiedAt: notify ? nowIso : existing?.notifiedAt ?? null,
+      aiPaused: existing?.aiPaused ?? false,
+      aiRepliedAt: existing?.aiRepliedAt ?? null,
+      deletedAt: null,
     },
   };
+}
+
+// ─── AI auto-reply ────────────────────────────────────────────────────────────
+//
+// After a visitor message is recorded, the advisor (src/lib/services/chatAdvisor.ts)
+// answers it when the AI is switched on (AvsChatSettings.aiAutoReply), the
+// conversation is not taken over by staff, and no newer message has arrived.
+
+const SETTINGS_KEY = "settings";
+/** Lets a visitor finish typing a few lines; only the last one is answered. */
+const AUTO_REPLY_DELAY_MS = 8_000;
+/** Within this window a greeting or hand-off is not repeated, and a staff reply keeps the AI quiet. */
+const AI_QUIET_MS = 30 * 60 * 1000;
+
+export interface ChatSettings {
+  aiAutoReply: boolean;
+}
+
+async function settingsItem(): Promise<DataItem | null> {
+  await ensureChatCollections();
+  const res = (await wixDataFetch("items/query", {
+    dataCollectionId: SETTINGS,
+    query: { filter: { title: SETTINGS_KEY }, paging: { limit: 1 } },
+  })) as { dataItems?: DataItem[] };
+  return res.dataItems?.[0] ?? null;
+}
+
+export async function getChatSettings(): Promise<ChatSettings> {
+  const item = await settingsItem();
+  return { aiAutoReply: item?.data?.aiAutoReply === true };
+}
+
+export async function setAiAutoReply(enabled: boolean): Promise<ChatSettings> {
+  const item = await settingsItem();
+  const id = item?.id ?? str(item?.data?._id);
+  if (id) {
+    await wixDataFetch(
+      `items/${encodeURIComponent(id)}`,
+      {
+        dataCollectionId: SETTINGS,
+        patch: { dataItemId: id, fieldModifications: [{ fieldPath: "aiAutoReply", action: "SET_FIELD", setFieldOptions: { value: enabled } }] },
+      },
+      "PATCH"
+    );
+  } else {
+    await wixDataFetch("items", { dataCollectionId: SETTINGS, dataItem: { data: { title: SETTINGS_KEY, aiAutoReply: enabled } } });
+  }
+  return { aiAutoReply: enabled };
+}
+
+export interface AutoReplyOutcome {
+  sent: boolean;
+  /** Why the AI answered or stayed silent, for the logs. */
+  reason: string;
+  action?: AdvisorResult["action"];
+}
+
+const ms = (iso: string | null | undefined) => (iso ? Date.parse(iso) : NaN);
+
+/**
+ * True when staff answered the visitor within AI_QUIET_MS: a business message
+ * that follows a visitor message and is not the AI's own. A welcome message
+ * sent before the visitor wrote does not count.
+ */
+function staffIsActive(messages: ChatMessage[], conv: ChatConversation, now: number): boolean {
+  const visible = messages.filter((m) => !m.internal);
+  const firstVisitor = visible.findIndex((m) => m.direction === "in");
+  if (firstVisitor < 0) return false;
+  const aiAt = ms(conv.aiRepliedAt);
+  return visible.slice(firstVisitor).some((m) => {
+    const at = ms(m.createdDate);
+    return m.direction === "out" && at > now - AI_QUIET_MS && !(at <= aiAt);
+  });
+}
+
+/**
+ * Answers the visitor's latest message with the advisor, unless it should
+ * stay silent. Runs after the webhook has answered Wix (Next's `after`).
+ */
+export async function autoReply(conversationItemId: string, receivedAt: string, delayMs = AUTO_REPLY_DELAY_MS): Promise<AutoReplyOutcome> {
+  const skip = (reason: string): AutoReplyOutcome => ({ sent: false, reason });
+  if (!isChatAdvisorConfigured()) return skip("AI chưa được cấu hình.");
+  if (!(await getChatSettings()).aiAutoReply) return skip("AI tự trả lời đang tắt.");
+
+  await new Promise((r) => setTimeout(r, delayMs));
+  const conv = await getConversation(conversationItemId);
+  if (!conv) return skip("Không tìm thấy hội thoại.");
+  if (conv.aiPaused) return skip("AI đã tắt cho hội thoại này.");
+  if (ms(conv.lastMessageAt) > ms(receivedAt)) return skip("Khách vừa gửi tin mới hơn; tin đó sẽ được trả lời.");
+  if (conv.lastDirection === "out") return skip("Hội thoại đã được trả lời.");
+
+  const now = Date.now();
+  const messages = await recentMessages(conv);
+  const visible = messages.filter((m) => !m.internal);
+  if (visible.at(-1)?.direction !== "in") return skip("Tin cuối không phải của khách.");
+  if (staffIsActive(messages, conv, now)) return skip("Nhân viên đang trả lời hội thoại này.");
+
+  const result = await adviseOnChat(toTurns(messages));
+  if (result.action !== "answer" && ms(conv.aiRepliedAt) > now - AI_QUIET_MS) {
+    return { sent: false, action: result.action, reason: `Không gửi lại lời chào/chuyển nhân viên trong ${AI_QUIET_MS / 60000} phút. ${result.reason}` };
+  }
+  await sendReply(conv, result.message, "ai");
+  return { sent: true, action: result.action, reason: result.reason };
 }
 
 // ─── Import of earlier conversations ──────────────────────────────────────────
@@ -468,6 +638,8 @@ export interface ImportResult {
   updated: number;
   /** Contacts without a chat message. */
   empty: number;
+  /** Conversations staff deleted from the list: left out. */
+  deleted: number;
   failed: number;
   /** True when the contact list was longer than IMPORT_MAX_CONTACTS. */
   truncated: boolean;
@@ -486,7 +658,7 @@ async function listContacts(): Promise<{ contacts: WixContact[]; truncated: bool
   return { contacts, truncated: true };
 }
 
-async function importContact(contact: WixContact): Promise<"imported" | "updated" | "empty"> {
+async function importContact(contact: WixContact): Promise<"imported" | "updated" | "empty" | "deleted"> {
   const contactId = contact.id!;
   const wixConv = await getOrCreateWixConversation({ contactId });
   const { messages } = await fetchMessages(wixConv.id!, 5);
@@ -494,10 +666,12 @@ async function importContact(contact: WixContact): Promise<"imported" | "updated
   if (!last) return "empty";
 
   const existing = await findConversation({ conversationId: wixConv.id, contactId });
+  if (existing?.deletedAt) return "deleted";
   if (existing) {
     if (existing.conversationId !== wixConv.id) await patchConversation(existing.id, { conversationId: wixConv.id });
-    const refreshed = await refreshConversation({ ...existing, conversationId: wixConv.id! }, messages.map(normalizeMessage));
-    return refreshed === existing ? "empty" : "updated";
+    const current = { ...existing, conversationId: wixConv.id! };
+    const refreshed = await refreshConversation(current, messages.map(normalizeMessage));
+    return refreshed === current ? "empty" : "updated";
   }
 
   const info = contactInfoOf(contact);
@@ -520,7 +694,7 @@ async function importContact(contact: WixContact): Promise<"imported" | "updated
 export async function importContactConversations(): Promise<ImportResult> {
   await ensureChatCollections();
   const { contacts, truncated } = await listContacts();
-  const result: ImportResult = { scanned: 0, imported: 0, updated: 0, empty: 0, failed: 0, truncated };
+  const result: ImportResult = { scanned: 0, imported: 0, updated: 0, empty: 0, deleted: 0, failed: 0, truncated };
   const withId = contacts.filter((c) => c.id);
   for (let i = 0; i < withId.length; i += IMPORT_CONCURRENCY) {
     const outcomes = await Promise.allSettled(withId.slice(i, i + IMPORT_CONCURRENCY).map(importContact));

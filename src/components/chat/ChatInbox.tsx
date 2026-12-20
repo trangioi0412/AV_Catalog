@@ -2,12 +2,30 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ArrowLeft, Bell, FileText, Inbox, Loader2, Mail, MessagesSquare, Phone, RefreshCw, Search, Send } from "lucide-react";
+import { ArrowLeft, Bell, Bot, FileText, Inbox, Loader2, Mail, MessagesSquare, Phone, RefreshCw, Search, Send, Sparkles, Trash2 } from "lucide-react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { listConversationsAction, openConversationAction, sendReplyAction } from "@/app/actions/chat";
+import {
+  deleteConversationAction,
+  listConversationsAction,
+  openConversationAction,
+  sendReplyAction,
+  setConversationAiAction,
+  suggestReplyAction,
+} from "@/app/actions/chat";
 import type { ChatConversation } from "@/lib/services/wixChat";
 import type { ChatMessage, ChatPart } from "@/lib/utils/chatMessages";
 import { ChatSettings } from "@/components/chat/ChatSettings";
@@ -108,6 +126,14 @@ export function ChatInbox({ initialConversationId, canReply, isAdmin }: ChatInbo
     setConversations((list) => list?.map((c) => (c.id === conv.id ? { ...c, ...conv } : c)) ?? list);
   }, []);
 
+  const removeListItem = useCallback(
+    (id: string) => {
+      setConversations((list) => list?.filter((c) => c.id !== id) ?? list);
+      select(null);
+    },
+    [select]
+  );
+
   const inbox = (
     <div className="grid h-[calc(100dvh-15rem)] min-h-[520px] grid-cols-1 overflow-hidden rounded-xl border bg-card shadow-sm md:grid-cols-[minmax(260px,340px)_1fr]">
       <section aria-label="Danh sách hội thoại" className={cn("min-h-0 flex-col border-r", selectedId ? "hidden md:flex" : "flex")}>
@@ -178,7 +204,14 @@ export function ChatInbox({ initialConversationId, canReply, isAdmin }: ChatInbo
 
       <section aria-label="Nội dung hội thoại" className={cn("min-h-0 flex-col", selectedId ? "flex" : "hidden md:flex")}>
         {selectedId ? (
-          <Thread key={selectedId} id={selectedId} canReply={canReply} onBack={() => select(null)} onChange={patchListItem} />
+          <Thread
+            key={selectedId}
+            id={selectedId}
+            canReply={canReply}
+            onBack={() => select(null)}
+            onChange={patchListItem}
+            onDeleted={removeListItem}
+          />
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
             <MessagesSquare className="size-10 opacity-40" aria-hidden="true" />
@@ -221,11 +254,13 @@ function Thread({
   canReply,
   onBack,
   onChange,
+  onDeleted,
 }: {
   id: string;
   canReply: boolean;
   onBack: () => void;
   onChange: (conv: Partial<ChatConversation> & { id: string }) => void;
+  onDeleted: (id: string) => void;
 }) {
   const [conversation, setConversation] = useState<ChatConversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -234,6 +269,10 @@ function Thread({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+  const [togglingAi, setTogglingAi] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const lastSeenRef = useRef<string | null>(null);
 
@@ -302,13 +341,54 @@ function Thread({
     }
     setDraft("");
     setMessages((prev) => [...prev, res.data]);
+    // A staff reply takes the conversation over: the server turned the AI off for it.
+    setConversation((c) => (c ? { ...c, aiPaused: true } : c));
     onChange({
       id,
       lastMessage: res.data.preview || text,
       lastDirection: "out",
       lastMessageAt: res.data.createdDate ?? new Date().toISOString(),
       unread: false,
+      aiPaused: true,
     });
+  }
+
+  async function suggest() {
+    setSuggesting(true);
+    const res = await suggestReplyAction(id);
+    setSuggesting(false);
+    if (!res.ok) {
+      toast.error(res.error, { duration: 10000 });
+      return;
+    }
+    setDraft(res.data.message);
+    if (res.data.action === "handoff") toast.warning(`AI đề nghị nhân viên tự trả lời: ${res.data.reason}`, { duration: 10000 });
+    else toast.success("AI đã soạn nháp. Kiểm tra lại trước khi gửi.");
+  }
+
+  async function remove() {
+    setDeleting(true);
+    const res = await deleteConversationAction(id);
+    setDeleting(false);
+    setConfirmDelete(false);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    toast.success("Đã xoá hội thoại khỏi danh sách.");
+    onDeleted(id);
+  }
+
+  async function toggleAi(enabled: boolean) {
+    setTogglingAi(true);
+    const res = await setConversationAiAction(id, !enabled);
+    setTogglingAi(false);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    setConversation((c) => (c ? { ...c, aiPaused: !enabled } : c));
+    onChange({ id, aiPaused: !enabled });
   }
 
   return (
@@ -335,7 +415,45 @@ function Thread({
             {conversation && !conversation.email && !conversation.phone && <span>Khách chưa để lại thông tin liên hệ</span>}
           </div>
         </div>
+        {canReply && conversation && (
+          <label className="flex shrink-0 cursor-pointer items-center gap-2 text-xs text-muted-foreground" title="AI tự trả lời khách trong hội thoại này">
+            <Bot className="size-4" aria-hidden="true" />
+            <span className="hidden sm:inline">AI tự trả lời</span>
+            <Switch checked={!conversation.aiPaused} onCheckedChange={(v) => void toggleAi(v)} disabled={togglingAi} aria-label="AI tự trả lời hội thoại này" />
+          </label>
+        )}
+        {canReply && conversation && (
+          <Button variant="ghost" size="icon" onClick={() => setConfirmDelete(true)} disabled={deleting} aria-label="Xoá hội thoại" title="Xoá hội thoại">
+            <Trash2 className="size-4 text-destructive" aria-hidden="true" />
+          </Button>
+        )}
       </header>
+
+      <AlertDialog open={confirmDelete} onOpenChange={(open) => !deleting && setConfirmDelete(open)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Xoá hội thoại với {conversation?.name || "khách"}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Hội thoại sẽ biến mất khỏi danh sách này. Wix không cho xoá qua API nên tin nhắn vẫn còn trong Wix Inbox. Nếu khách nhắn lại, hội thoại
+              sẽ hiện lại để không bỏ sót tin mới.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Huỷ</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                void remove();
+              }}
+              disabled={deleting}
+              className="bg-destructive text-white hover:bg-destructive/90"
+            >
+              {deleting && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+              Xoá
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-muted/30 px-4 py-4" aria-live="polite">
         {error && <p className="mb-3 rounded-md bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
@@ -380,6 +498,17 @@ function Thread({
               disabled={!conversation || sending}
               className="max-h-40 min-h-11 flex-1 resize-y rounded-md border bg-background px-3 py-2 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50"
             />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void suggest()}
+              disabled={!conversation || suggesting || sending}
+              className="h-11"
+              title="AI soạn câu trả lời từ dữ liệu sản phẩm; bạn sửa rồi bấm Gửi"
+            >
+              {suggesting ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Sparkles className="size-4" aria-hidden="true" />}
+              <span className="hidden sm:inline">AI gợi ý</span>
+            </Button>
             <Button type="submit" disabled={!draft.trim() || !conversation || sending} className="h-11">
               {sending ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Send className="size-4" aria-hidden="true" />}
               Gửi

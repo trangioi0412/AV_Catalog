@@ -17,10 +17,15 @@ import {
   addRecipient,
   ChatError,
   connectChatAutomation,
+  deleteConversation,
   disconnectChatAutomation,
   getConnectionStatus,
+  getChatSettings,
   getConversation,
   importContactConversations,
+  recentMessages,
+  setAiAutoReply,
+  setConversationAiPaused,
   listConversations,
   listMessages,
   listRecipients,
@@ -37,11 +42,21 @@ import {
   type NotifyRecipient,
 } from "@/lib/services/wixChat";
 import type { ChatMessage } from "@/lib/utils/chatMessages";
+import { toTurns } from "@/lib/utils/chatAdvisor";
+import type { ProductDoc } from "@/lib/utils/productSearch";
+import {
+  adviseOnChat,
+  AdvisorError,
+  getChatAdvisorModel,
+  getChatAdvisorProvider,
+  isChatAdvisorConfigured,
+  type AdvisorResult,
+} from "@/lib/services/chatAdvisor";
 
 export type ChatResult<T> = { ok: true; data: T } | { ok: false; error: string };
 
 function fail(err: unknown): { ok: false; error: string } {
-  if (err instanceof AuthError || err instanceof ChatError) return { ok: false, error: err.message };
+  if (err instanceof AuthError || err instanceof ChatError || err instanceof AdvisorError) return { ok: false, error: err.message };
   if (err instanceof z.ZodError) return { ok: false, error: err.issues[0]?.message ?? "Dữ liệu không hợp lệ." };
   console.error("[chat action]", err);
   return { ok: false, error: `Lỗi khi gọi Wix: ${(err as Error).message ?? String(err)}`.slice(0, 500) };
@@ -95,6 +110,96 @@ export async function sendReplyAction(id: string, text: string): Promise<ChatRes
     const conversation = await getConversation(input.id);
     if (!conversation) throw new ChatError("Không tìm thấy hội thoại.");
     return { ok: true, data: await sendReply(conversation, input.text) };
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+// ─── AI advisor ───────────────────────────────────────────────────────────────
+
+export interface AdvisorView {
+  action: AdvisorResult["action"];
+  message: string;
+  reason: string;
+  products: Array<Pick<ProductDoc, "id" | "code" | "title" | "url">>;
+  candidates: AdvisorResult["candidates"];
+}
+
+function advisorView(r: AdvisorResult): AdvisorView {
+  return {
+    action: r.action,
+    message: r.message,
+    reason: r.reason,
+    products: r.products.map(({ id, code, title, url }) => ({ id, code, title, url })),
+    candidates: r.candidates,
+  };
+}
+
+export interface AiSettingsView {
+  aiAutoReply: boolean;
+  configured: boolean;
+  provider: string | null;
+  model: string;
+}
+
+export async function getAiSettingsAction(): Promise<ChatResult<AiSettingsView>> {
+  try {
+    await requireUser("admin");
+    const settings = await getChatSettings();
+    return { ok: true, data: { ...settings, configured: isChatAdvisorConfigured(), provider: getChatAdvisorProvider(), model: getChatAdvisorModel() } };
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function setAiAutoReplyAction(enabled: boolean): Promise<ChatResult<boolean>> {
+  try {
+    await requireUser("admin");
+    return { ok: true, data: (await setAiAutoReply(z.boolean().parse(enabled))).aiAutoReply };
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+/** Runs the advisor on a sample question; nothing is sent to any customer. */
+export async function testAdvisorAction(question: string): Promise<ChatResult<AdvisorView>> {
+  try {
+    await requireUser("editor");
+    const text = z.string().trim().min(1, "Nhập câu hỏi để thử.").max(2000, "Tối đa 2000 ký tự.").parse(question);
+    return { ok: true, data: advisorView(await adviseOnChat([{ from: "customer", text }])) };
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+/** The advisor's answer to a conversation, as a draft for staff; nothing is sent. */
+export async function suggestReplyAction(id: string): Promise<ChatResult<AdvisorView>> {
+  try {
+    await requireUser("editor");
+    const conversation = await getConversation(itemId.parse(id));
+    if (!conversation) throw new ChatError("Không tìm thấy hội thoại.");
+    return { ok: true, data: advisorView(await adviseOnChat(toTurns(await recentMessages(conversation)))) };
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+/** Removes a conversation from the list (it stays in Wix Inbox, see deleteConversation). */
+export async function deleteConversationAction(id: string): Promise<ChatResult<true>> {
+  try {
+    await requireUser("editor");
+    await deleteConversation(itemId.parse(id));
+    return { ok: true, data: true };
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function setConversationAiAction(id: string, paused: boolean): Promise<ChatResult<boolean>> {
+  try {
+    await requireUser("editor");
+    await setConversationAiPaused(itemId.parse(id), z.boolean().parse(paused));
+    return { ok: true, data: paused };
   } catch (err) {
     return fail(err);
   }

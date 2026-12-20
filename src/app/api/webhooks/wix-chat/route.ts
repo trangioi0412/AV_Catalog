@@ -10,10 +10,11 @@
 import { timingSafeEqual } from "node:crypto";
 import { after, NextResponse, type NextRequest } from "next/server";
 import { parseChatWebhook } from "@/lib/utils/chatMessages";
-import { notifyManagers, recordIncomingMessage } from "@/lib/services/wixChat";
+import { autoReply, notifyManagers, recordIncomingMessage } from "@/lib/services/wixChat";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+// Room for the e-mail, the 8 s typing pause, loading the catalog and two AI calls.
+export const maxDuration = 120;
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -45,14 +46,20 @@ export async function POST(req: NextRequest) {
 
   try {
     const { conversation, notify } = await recordIncomingMessage(event);
-    if (notify) {
-      const origin = appOrigin(req);
-      // Wix waits for the answer; the e-mail goes out after it.
-      after(async () => {
-        const res = await notifyManagers(conversation, origin);
+    const origin = appOrigin(req);
+    // Wix waits for the answer; the e-mail and the AI's reply go out after it.
+    after(async () => {
+      if (notify) {
+        const res = await notifyManagers(conversation, origin).catch((err) => ({ sent: false, reason: (err as Error).message }));
         if (!res.sent) console.warn("[wix-chat webhook] no e-mail sent:", res.reason);
-      });
-    }
+      }
+      try {
+        const outcome = await autoReply(conversation.id, conversation.lastMessageAt ?? new Date().toISOString());
+        console.info(`[wix-chat webhook] AI ${outcome.sent ? `sent ${outcome.action}` : "silent"}: ${outcome.reason}`);
+      } catch (err) {
+        console.error("[wix-chat webhook] AI reply failed:", (err as Error).message);
+      }
+    });
     return NextResponse.json({ ok: true, conversation: conversation.id, notify }, { headers: NO_STORE });
   } catch (err) {
     console.error("[wix-chat webhook] failed:", (err as Error).message);
