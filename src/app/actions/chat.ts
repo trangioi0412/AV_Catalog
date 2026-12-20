@@ -24,9 +24,11 @@ import {
   listMessages,
   listRecipients,
   markConversationRead,
+  refreshConversation,
   removeRecipient,
   sendReply,
   setRecipientActive,
+  syncConversations,
   type ChatConnectionStatus,
   type ChatConversation,
   type MessagePage,
@@ -48,6 +50,8 @@ const itemId = z.string().min(1).max(100);
 export async function listConversationsAction(): Promise<ChatResult<ChatConversation[]>> {
   try {
     await requireUser("viewer");
+    // Pick up replies typed in Wix Inbox; the list is still served when Wix is unreachable.
+    await syncConversations().catch((err) => console.error("[chat] sync failed:", (err as Error).message));
     return { ok: true, data: await listConversations() };
   } catch (err) {
     return fail(err);
@@ -60,9 +64,16 @@ export async function openConversationAction(
 ): Promise<ChatResult<{ conversation: ChatConversation; page: MessagePage }>> {
   try {
     const user = await requireUser("viewer");
-    const conversation = await getConversation(itemId.parse(id));
-    if (!conversation) throw new ChatError("Không tìm thấy hội thoại.");
-    const page = await listMessages(conversation.conversationId, cursor ? z.string().max(2000).parse(cursor) : undefined);
+    const stored = await getConversation(itemId.parse(id));
+    if (!stored) throw new ChatError("Không tìm thấy hội thoại.");
+    const page = await listMessages(stored.conversationId, cursor ? z.string().max(2000).parse(cursor) : undefined);
+    // The newest page is at hand: keep the list's last message in step with Wix.
+    const conversation = cursor
+      ? stored
+      : await refreshConversation(stored, page.messages).catch((err) => {
+          console.error("[chat] refresh failed:", (err as Error).message);
+          return stored;
+        });
     if (!cursor && conversation.unread && hasRole(user, "editor")) {
       await markConversationRead(conversation.id);
       conversation.unread = false;

@@ -20,6 +20,7 @@ import {
   CHAT_AUTOMATION_NAME,
   CHAT_TRIGGER,
   LEGACY_CHAT_EMAIL_TRIGGER,
+  newerLastMessage,
   normalizeMessage,
   sortMessages,
   WEBHOOK_ACTION,
@@ -259,6 +260,66 @@ export interface MessagePage {
 export async function listMessages(conversationId: string, cursor?: string, limit = 30): Promise<MessagePage> {
   const { messages, next } = await fetchMessages(conversationId, limit, cursor);
   return { messages: sortMessages(messages.map(normalizeMessage)), olderCursor: next };
+}
+
+// ─── Sync with Wix Inbox ──────────────────────────────────────────────────────
+//
+// The webhook only reports visitor messages. Replies typed in Wix Inbox (or a
+// visitor message sent while the webhook was off) reach this app's list here:
+// the newest messages of each stored conversation are read back from Wix.
+
+/** Only conversations active in this window are polled. */
+const SYNC_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+const SYNC_MAX_CONVERSATIONS = 30;
+const SYNC_CONCURRENCY = 5;
+/** Several open tabs share one sync per instance in this interval. */
+const SYNC_INTERVAL_MS = 30 * 1000;
+
+/**
+ * Brings one stored conversation's last message in line with Wix. Pass the
+ * messages already fetched (newest page) to skip the read. A visitor message
+ * the list never heard of marks the conversation unread; a reply from Wix
+ * leaves the unread state alone, as it may be an automatic answer.
+ */
+export async function refreshConversation(conv: ChatConversation, messages?: ChatMessage[]): Promise<ChatConversation> {
+  const recent = messages ?? (await fetchMessages(conv.conversationId, 5)).messages.map(normalizeMessage);
+  const update = newerLastMessage(conv.lastMessageAt, recent);
+  if (!update) return conv;
+  const unread = update.lastDirection === "in" ? true : conv.unread;
+  await patchConversation(conv.id, {
+    lastMessage: update.lastMessage,
+    lastMessageAt: wixDate(update.lastMessageAt),
+    lastDirection: update.lastDirection,
+    unread,
+  });
+  return { ...conv, ...update, unread };
+}
+
+let lastSync: { at: number; run: Promise<void> } | null = null;
+
+/** Refreshes the recently active conversations; at most once per SYNC_INTERVAL_MS per server instance. */
+export function syncConversations(now = Date.now()): Promise<void> {
+  if (lastSync && now - lastSync.at < SYNC_INTERVAL_MS) return lastSync.run;
+  const run = (async () => {
+    const recent = (await listConversations(SYNC_MAX_CONVERSATIONS)).filter(
+      (c) => c.conversationId && (!c.lastMessageAt || now - Date.parse(c.lastMessageAt) < SYNC_WINDOW_MS)
+    );
+    for (let i = 0; i < recent.length; i += SYNC_CONCURRENCY) {
+      await Promise.all(
+        recent.slice(i, i + SYNC_CONCURRENCY).map((c) =>
+          refreshConversation(c).catch((err) => {
+            console.error(`[wixChat] sync of ${c.id} failed:`, (err as Error).message);
+          })
+        )
+      );
+    }
+  })();
+  lastSync = { at: now, run };
+  run.catch(() => {
+    // A failed sync (Wix down, CMS error) is retried on the next poll.
+    if (lastSync?.run === run) lastSync = null;
+  });
+  return run;
 }
 
 /** Sends a text reply into the visitor's chat and updates the stored conversation. */

@@ -125,6 +125,38 @@ export function sortMessages(messages: ChatMessage[]): ChatMessage[] {
   );
 }
 
+/** What the conversation list shows of a conversation's last message. */
+export interface LastMessage {
+  lastMessage: string;
+  lastMessageAt: string;
+  lastDirection: "in" | "out";
+}
+
+/**
+ * The newest message the visitor can see, when it is newer than what the list
+ * holds; null when the list is already up to date. Internal notes are skipped:
+ * they are not part of the chat.
+ *
+ * The list stores the webhook's arrival time for visitor messages and Wix's own
+ * time for replies sent from this app, both at or after the message's
+ * `createdDate`, so only messages the list never heard of (a reply typed in
+ * Wix Inbox, a message that arrived while the webhook was off) count as newer.
+ */
+export function newerLastMessage(storedAt: string | null, messages: ChatMessage[]): LastMessage | null {
+  const latest = sortMessages(messages)
+    .reverse()
+    .find((m) => !m.internal && m.createdDate);
+  if (!latest?.createdDate) return null;
+  const at = Date.parse(latest.createdDate);
+  if (!Number.isFinite(at)) return null;
+  if (storedAt && Date.parse(storedAt) >= at) return null;
+  return {
+    lastMessage: (latest.preview || "(tin nhắn)").slice(0, 500),
+    lastMessageAt: new Date(at).toISOString(),
+    lastDirection: latest.direction,
+  };
+}
+
 /** Body of a reply: plain text, as the Wix chat widget shows it. */
 export function buildReplyBody(conversationId: string, text: string) {
   return {

@@ -4,6 +4,7 @@ import {
   buildReplyBody,
   escapeHtml,
   isValidEmail,
+  newerLastMessage,
   normalizeMessage,
   parseChatWebhook,
   sortMessages,
@@ -138,5 +139,44 @@ describe("escapeHtml / isValidEmail", () => {
     expect(isValidEmail("a b@x.vn")).toBe(false);
     expect(isValidEmail("x@y")).toBe(false);
     expect(isValidEmail("<a@b.vn>")).toBe(false);
+  });
+});
+
+describe("newerLastMessage", () => {
+  const msg = (seq: string, createdDate: string, direction: "in" | "out", internal = false, preview = `m${seq}`) => ({
+    id: seq,
+    sequence: seq,
+    createdDate,
+    direction,
+    internal,
+    preview,
+    parts: [],
+  });
+
+  it("returns the newest visible message when the list has not seen it", () => {
+    const r = newerLastMessage("2026-12-20T03:00:00.000Z", [
+      msg("100", "2026-12-20T02:59:00.000Z", "in"),
+      msg("101", "2026-12-20T03:05:00.000Z", "out", false, "Chào anh"),
+    ]);
+    expect(r).toEqual({ lastMessage: "Chào anh", lastMessageAt: "2026-12-20T03:05:00.000Z", lastDirection: "out" });
+  });
+
+  it("is null when the stored time is at or after the newest message", () => {
+    expect(newerLastMessage("2026-12-20T03:05:00.000Z", [msg("101", "2026-12-20T03:05:00.000Z", "out")])).toBeNull();
+    expect(newerLastMessage("2026-12-20T03:06:00.000Z", [msg("101", "2026-12-20T03:05:00.000Z", "in")])).toBeNull();
+  });
+
+  it("skips internal notes and orders by sequence, not array order", () => {
+    const r = newerLastMessage(null, [
+      msg("103", "2026-12-20T04:00:00.000Z", "out", true, "note"),
+      msg("99", "2026-12-20T01:00:00.000Z", "in"),
+      msg("102", "2026-12-20T03:30:00.000Z", "in", false, "hỏi giá"),
+    ]);
+    expect(r?.lastMessage).toBe("hỏi giá");
+    expect(r?.lastDirection).toBe("in");
+  });
+
+  it("is null for an empty conversation", () => {
+    expect(newerLastMessage(null, [])).toBeNull();
   });
 });

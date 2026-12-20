@@ -246,7 +246,9 @@ function Thread({
     }
     setError(null);
     setConversation(res.data.conversation);
-    onChange({ id, unread: false });
+    // The server refreshed the last message from Wix: show it in the list too.
+    const { lastMessage, lastMessageAt, lastDirection } = res.data.conversation;
+    onChange({ id, unread: false, lastMessage, lastMessageAt, lastDirection });
     const page = res.data.page.messages;
     setMessages((prev) => {
       const first = page[0]?.sequence;
