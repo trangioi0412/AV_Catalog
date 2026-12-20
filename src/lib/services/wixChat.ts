@@ -350,24 +350,30 @@ interface ContactInfo {
   phone: string;
 }
 
+/** The subset of a Wix Contacts v4 contact this app reads. */
+interface WixContact {
+  id?: string;
+  info?: {
+    name?: { first?: string; last?: string };
+    emails?: { items?: Array<{ email?: string }> };
+    phones?: { items?: Array<{ phone?: string }> };
+  };
+  primaryInfo?: { email?: string; phone?: string };
+}
+
+function contactInfoOf(contact: WixContact | undefined): ContactInfo {
+  const info = contact?.info;
+  return {
+    name: [info?.name?.first, info?.name?.last].filter(Boolean).join(" ").trim(),
+    email: contact?.primaryInfo?.email ?? info?.emails?.items?.[0]?.email ?? "",
+    phone: contact?.primaryInfo?.phone ?? info?.phones?.items?.[0]?.phone ?? "",
+  };
+}
+
 async function getContactInfo(contactId: string): Promise<ContactInfo | null> {
   try {
-    const res = (await wixApiFetch(`contacts/v4/contacts/${encodeURIComponent(contactId)}`, "GET")) as {
-      contact?: {
-        info?: {
-          name?: { first?: string; last?: string };
-          emails?: { items?: Array<{ email?: string }> };
-          phones?: { items?: Array<{ phone?: string }> };
-        };
-        primaryInfo?: { email?: string; phone?: string };
-      };
-    };
-    const info = res.contact?.info;
-    return {
-      name: [info?.name?.first, info?.name?.last].filter(Boolean).join(" ").trim(),
-      email: res.contact?.primaryInfo?.email ?? info?.emails?.items?.[0]?.email ?? "",
-      phone: res.contact?.primaryInfo?.phone ?? info?.phones?.items?.[0]?.phone ?? "",
-    };
+    const res = (await wixApiFetch(`contacts/v4/contacts/${encodeURIComponent(contactId)}`, "GET")) as { contact?: WixContact };
+    return contactInfoOf(res.contact);
   } catch (err) {
     console.error("[wixChat] contact lookup failed:", (err as Error).message);
     return null;
@@ -439,6 +445,95 @@ export async function recordIncomingMessage(event: ChatWebhookEvent, now = new D
       notifiedAt: notify ? nowIso : existing?.notifiedAt ?? null,
     },
   };
+}
+
+// ─── Import of earlier conversations ──────────────────────────────────────────
+//
+// Wix offers no way to list inbox conversations, so earlier ones are found
+// through the site's contacts: each contact's conversation is opened and kept
+// when it holds a message the visitor can see. Anonymous visitors who never
+// left contact details have no contact and cannot be imported.
+
+const CONTACTS_PAGE = 1000;
+/** Guards against an unexpectedly large contact list running past the request time limit. */
+const IMPORT_MAX_CONTACTS = 2000;
+const IMPORT_CONCURRENCY = 5;
+
+export interface ImportResult {
+  /** Contacts checked. */
+  scanned: number;
+  /** Conversations added to the list. */
+  imported: number;
+  /** Conversations already in the list whose last message was brought up to date. */
+  updated: number;
+  /** Contacts without a chat message. */
+  empty: number;
+  failed: number;
+  /** True when the contact list was longer than IMPORT_MAX_CONTACTS. */
+  truncated: boolean;
+}
+
+async function listContacts(): Promise<{ contacts: WixContact[]; truncated: boolean }> {
+  const contacts: WixContact[] = [];
+  for (let offset = 0; offset < IMPORT_MAX_CONTACTS; offset += CONTACTS_PAGE) {
+    const res = (await wixApiFetch("contacts/v4/contacts/query", "POST", {
+      query: { paging: { limit: CONTACTS_PAGE, offset } },
+    })) as { contacts?: WixContact[] };
+    const page = res.contacts ?? [];
+    contacts.push(...page);
+    if (page.length < CONTACTS_PAGE) return { contacts, truncated: false };
+  }
+  return { contacts, truncated: true };
+}
+
+async function importContact(contact: WixContact): Promise<"imported" | "updated" | "empty"> {
+  const contactId = contact.id!;
+  const wixConv = await getOrCreateWixConversation({ contactId });
+  const { messages } = await fetchMessages(wixConv.id!, 5);
+  const last = newerLastMessage(null, messages.map(normalizeMessage));
+  if (!last) return "empty";
+
+  const existing = await findConversation({ conversationId: wixConv.id, contactId });
+  if (existing) {
+    if (existing.conversationId !== wixConv.id) await patchConversation(existing.id, { conversationId: wixConv.id });
+    const refreshed = await refreshConversation({ ...existing, conversationId: wixConv.id! }, messages.map(normalizeMessage));
+    return refreshed === existing ? "empty" : "updated";
+  }
+
+  const info = contactInfoOf(contact);
+  await insertConversation({
+    title: info.name || wixConv.participantDisplayData?.name || "Khách truy cập",
+    conversationId: wixConv.id,
+    contactId,
+    email: info.email,
+    phone: info.phone,
+    lastMessage: last.lastMessage,
+    lastMessageAt: wixDate(last.lastMessageAt),
+    lastDirection: last.lastDirection,
+    // Earlier conversations come in as read: they are history, not new mail.
+    unread: false,
+  });
+  return "imported";
+}
+
+/** Adds every contact's existing Wix chat conversation to the list. Safe to run again. */
+export async function importContactConversations(): Promise<ImportResult> {
+  await ensureChatCollections();
+  const { contacts, truncated } = await listContacts();
+  const result: ImportResult = { scanned: 0, imported: 0, updated: 0, empty: 0, failed: 0, truncated };
+  const withId = contacts.filter((c) => c.id);
+  for (let i = 0; i < withId.length; i += IMPORT_CONCURRENCY) {
+    const outcomes = await Promise.allSettled(withId.slice(i, i + IMPORT_CONCURRENCY).map(importContact));
+    for (const o of outcomes) {
+      result.scanned++;
+      if (o.status === "fulfilled") result[o.value]++;
+      else {
+        result.failed++;
+        console.error("[wixChat] import of a contact failed:", (o.reason as Error)?.message);
+      }
+    }
+  }
+  return result;
 }
 
 // ─── Notification e-mails (managed here, not in Wix) ──────────────────────────

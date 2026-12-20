@@ -20,6 +20,7 @@ import {
   disconnectChatAutomation,
   getConnectionStatus,
   getConversation,
+  importContactConversations,
   listConversations,
   listMessages,
   listRecipients,
@@ -31,6 +32,7 @@ import {
   syncConversations,
   type ChatConnectionStatus,
   type ChatConversation,
+  type ImportResult,
   type MessagePage,
   type NotifyRecipient,
 } from "@/lib/services/wixChat";
@@ -193,6 +195,16 @@ function view(status: ChatConnectionStatus): ConnectionView {
     secretConfigured: !!process.env.CHAT_WEBHOOK_SECRET,
     smtpConfigured: !!(process.env.SMTP_HOST && process.env.SMTP_PORT && process.env.SMTP_USER && process.env.SMTP_PASS),
   };
+}
+
+/** Brings the contacts' earlier Wix chat conversations into the list. */
+export async function importHistoryAction(): Promise<ChatResult<ImportResult>> {
+  try {
+    await requireUser("admin");
+    return { ok: true, data: await importContactConversations() };
+  } catch (err) {
+    return fail(err);
+  }
 }
 
 export async function getConnectionAction(): Promise<ChatResult<ConnectionView>> {

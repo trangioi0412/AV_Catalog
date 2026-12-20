@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { CheckCircle2, CircleAlert, Link2, Loader2, MailPlus, Plug, PlugZap, Send, Trash2 } from "lucide-react";
+import { CheckCircle2, CircleAlert, History, Link2, Loader2, MailPlus, Plug, PlugZap, Send, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -23,13 +23,14 @@ import {
   connectAction,
   disconnectAction,
   getConnectionAction,
+  importHistoryAction,
   listRecipientsAction,
   removeRecipientAction,
   sendTestEmailAction,
   setRecipientActiveAction,
   type ConnectionView,
 } from "@/app/actions/chat";
-import type { NotifyRecipient } from "@/lib/services/wixChat";
+import type { ImportResult, NotifyRecipient } from "@/lib/services/wixChat";
 
 function StatusRow({ ok, label, detail }: { ok: boolean; label: string; detail?: React.ReactNode }) {
   return (
@@ -60,6 +61,8 @@ export function ChatSettings() {
   const [adding, setAdding] = useState(false);
   const [testing, setTesting] = useState(false);
   const [removing, setRemoving] = useState<NotifyRecipient | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [imported, setImported] = useState<ImportResult | null>(null);
 
   const load = useCallback(async () => {
     const [c, r] = await Promise.all([getConnectionAction(), listRecipientsAction()]);
@@ -122,6 +125,18 @@ export function ChatSettings() {
       return;
     }
     setRecipients((list) => list?.filter((x) => x.id !== r.id) ?? list);
+  }
+
+  async function runImport() {
+    setImporting(true);
+    const res = await importHistoryAction();
+    setImporting(false);
+    if (!res.ok) {
+      toast.error(res.error, { duration: 10000 });
+      return;
+    }
+    setImported(res.data);
+    toast.success(`Đã nhập ${res.data.imported} hội thoại cũ.`);
   }
 
   async function test() {
@@ -256,6 +271,27 @@ export function ChatSettings() {
               {busy === "disconnect" ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Plug className="size-4" aria-hidden="true" />}
               Ngắt kết nối
             </Button>
+          )}
+        </div>
+      </section>
+
+      <section className="rounded-xl border bg-card p-5 shadow-sm xl:col-span-2">
+        <h2 className="text-base font-semibold">Nhập hội thoại cũ từ Wix</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Đưa các hội thoại đã có trên Wix Inbox vào danh sách, qua danh bạ (contacts) của website. Khách ẩn danh chưa để lại tên, email hay số điện
+          thoại (ví dụ &ldquo;Visitor #928&rdquo;) không có trong danh bạ nên Wix không cho lấy. Chạy lại nhiều lần không tạo trùng.
+        </p>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <Button variant="outline" onClick={() => void runImport()} disabled={importing}>
+            {importing ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <History className="size-4" aria-hidden="true" />}
+            {importing ? "Đang nhập…" : "Nhập hội thoại cũ"}
+          </Button>
+          {imported && (
+            <p className="text-sm text-muted-foreground" role="status">
+              Đã kiểm tra {imported.scanned} liên hệ: thêm {imported.imported}, cập nhật {imported.updated}, {imported.empty} không có tin nhắn
+              {imported.failed > 0 && `, ${imported.failed} lỗi`}
+              {imported.truncated && " (danh bạ quá dài, mới kiểm tra một phần)"}.
+            </p>
           )}
         </div>
       </section>
