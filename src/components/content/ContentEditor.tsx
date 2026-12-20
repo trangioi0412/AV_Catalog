@@ -17,7 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import type { ContentForm, FormField } from "@/config/contentForms";
+import type { ContentForm, FormField, FormSection } from "@/config/contentForms";
 import {
   blocksHaveContent,
   convertFields,
@@ -31,7 +31,8 @@ import {
 import { saveContentAction, uploadContentImageAction } from "@/app/actions/content";
 import { ItemActions, type ContentSourceKind } from "./ItemActions";
 import { BlocksField } from "./BlocksField";
-import { AiWriteDialog, type AiApplyOptions, type AiDraft } from "./AiWriteDialog";
+import { AiWriteDialog, type AiApplyOptions, type AiDraft, type AiResult } from "./AiWriteDialog";
+import { TranslateButton } from "./TranslateButton";
 
 export interface ContentEditorProps {
   moduleKey: string;
@@ -359,6 +360,17 @@ const STATUS_TEXT: Record<string, { label: string; tone: string }> = {
   CANCELED: { label: "Đã huỷ", tone: "status-error" },
 };
 
+/** Consecutive `pair` sections form one group (shown side by side); every other section is its own group. */
+function groupSections(sections: FormSection[]): { section: FormSection; index: number }[][] {
+  const groups: { section: FormSection; index: number }[][] = [];
+  sections.forEach((section, index) => {
+    const last = groups[groups.length - 1];
+    if (section.pair && last?.[0].section.pair) last.push({ section, index });
+    else groups.push([{ section, index }]);
+  });
+  return groups;
+}
+
 function helpText(field: FormField, locked: boolean, error: string | undefined): string | undefined {
   if (error) return error;
   if (locked) return LOCKED_HELP;
@@ -401,11 +413,42 @@ export function ContentEditor(props: ContentEditorProps) {
     });
   }
 
+  function applyUpdates(updates: Record<string, FormValue>) {
+    for (const [key, v] of Object.entries(updates)) update(key, v);
+  }
+
   // AI writing: forms with a block body (Tin tức).
   const bodyField = fields.find((f) => f.type === "blocks");
   const bodyValue = bodyField ? values[bodyField.key] : undefined;
   const body = Array.isArray(bodyValue) ? (bodyValue as ContentBlock[]) : [];
   const bodyHasContent = blocksHaveContent(body);
+
+  const aiKind = bodyField ? "post" : source === "events" ? "event" : null;
+  const coverField = fields.find((f) => f.type === "image" && !lockedFields.includes(f.key));
+
+  async function uploadCover(file: File) {
+    if (!coverField) return;
+    const fd = new FormData();
+    fd.set("module", moduleKey);
+    fd.set("file", file);
+    const id = toast.loading("Đang tải ảnh bìa lên Wix Media…");
+    const res = await uploadContentImageAction(fd);
+    if (res.ok && res.id) {
+      update(coverField.key, res.id);
+      toast.success(`Đã đặt ${coverField.label.toLowerCase()}.`, { id });
+    } else {
+      toast.error(res.error ?? "Tải ảnh thất bại.", { id });
+    }
+  }
+
+  function applyAi(result: AiResult, opts: AiApplyOptions) {
+    if (result.kind === "post") applyAiDraft(result.draft, opts);
+    else {
+      const keys = new Set(fields.map((f) => f.key));
+      for (const [key, v] of Object.entries(result.fields)) if (v && keys.has(key)) update(key, v);
+    }
+    if (opts.coverFile) void uploadCover(opts.coverFile);
+  }
 
   function applyAiDraft(draft: AiDraft, opts: AiApplyOptions) {
     if (!bodyField) return;
@@ -451,7 +494,8 @@ export function ContentEditor(props: ContentEditorProps) {
       }
       setDirty(new Set());
       setErrors({});
-      toast.success(publish ? "Đã lưu và public lên website." : isNew ? "Đã tạo mới." : "Đã lưu thay đổi.");
+      if (res.warning) toast.warning(res.warning, { duration: 15000 });
+      else toast.success(publish ? "Đã lưu và public lên website." : isNew ? "Đã tạo mới." : "Đã lưu thay đổi.");
       if (isNew && res.id) router.replace(`${listHref}/${encodeURIComponent(res.id)}`);
       else router.refresh();
     });
@@ -492,8 +536,14 @@ export function ContentEditor(props: ContentEditorProps) {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {bodyField && canEdit && (
-            <AiWriteDialog hasContent={bodyHasContent} disabled={saving} onApply={applyAiDraft} />
+          {aiKind && canEdit && (
+            <AiWriteDialog
+              kind={aiKind}
+              hasContent={bodyHasContent}
+              canSetCover={!!coverField}
+              disabled={saving}
+              onApply={applyAi}
+            />
           )}
           {!isNew && itemId && (
             <ItemActions
@@ -530,12 +580,18 @@ export function ContentEditor(props: ContentEditorProps) {
         </div>
       )}
 
-      {form.sections.map((section, si) => (
-        <section key={section.title} aria-labelledby={`sec-${si}`} className="rounded-xl border border-border bg-card">
-          <h2 id={`sec-${si}`} className="border-b border-border px-4 py-3 text-sm font-semibold sm:px-6">
-            {section.title}
-          </h2>
-          <div className="grid gap-5 p-4 sm:p-6 md:grid-cols-2">
+      {groupSections(form.sections).map((group) => {
+        const renderSection = ({ section, index: si }: { section: FormSection; index: number }) => (
+        <section key={section.title} aria-labelledby={`sec-${si}`} className="min-w-0 rounded-xl border border-border bg-card">
+          <div className="flex min-h-13 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2 sm:px-6">
+            <h2 id={`sec-${si}`} className="text-sm font-semibold">
+              {section.title}
+            </h2>
+            {section.translateFrom && canEdit && (
+              <TranslateButton translateFrom={section.translateFrom} values={values} disabled={saving} onApply={applyUpdates} />
+            )}
+          </div>
+          <div className={cn("grid gap-5 p-4 sm:p-6", !section.pair && "md:grid-cols-2")}>
             {section.fields.map((field) => {
               const locked = lockedFields.includes(field.key);
               const disabled = readOnly || saving || locked;
@@ -643,7 +699,10 @@ export function ContentEditor(props: ContentEditorProps) {
               }
 
               return (
-                <div key={field.key} className={cn("min-w-0 space-y-2", (field.wide || isGroup) && "md:col-span-2")}>
+                <div
+                  key={field.key}
+                  className={cn("min-w-0 space-y-2", !section.pair && (field.wide || isGroup) && "md:col-span-2")}
+                >
                   <div className="flex items-baseline justify-between gap-2">
                     {isGroup ? (
                       <span className="text-sm font-medium">{field.label}</span>
@@ -678,7 +737,15 @@ export function ContentEditor(props: ContentEditorProps) {
             })}
           </div>
         </section>
-      ))}
+        );
+        return group.length > 1 ? (
+          <div key={group[0].section.title} className="grid items-start gap-6 xl:grid-cols-2">
+            {group.map(renderSection)}
+          </div>
+        ) : (
+          renderSection(group[0])
+        );
+      })}
 
       {/* Action bar: stays in view above the mobile bottom navigation */}
       <div className="sticky bottom-[calc(var(--bottom-nav-h)+env(safe-area-inset-bottom,0px)+0.5rem)] z-30 md:bottom-4">

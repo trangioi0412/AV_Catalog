@@ -4,6 +4,8 @@ import { hasValidCronSecret } from "@/lib/auth/cron";
 import { hasRole } from "@/lib/auth/guard";
 import { getRequestUser, portalSsoUrl } from "@/lib/auth/session";
 
+const CHAT_WEBHOOK_PATH = "/api/webhooks/wix-chat";
+
 /**
  * Whole-site guard: every page, API route and /public file needs a valid
  * `catalog_session` (issued by /api/auth/callback after Portal SSO) with at
@@ -15,14 +17,22 @@ import { getRequestUser, portalSsoUrl } from "@/lib/auth/session";
  * This is the first gate only — route handlers and server actions check
  * auth and role again themselves (src/lib/auth/guard.ts).
  *
- * /api/cron/* is the one machine-to-machine exception: it passes with
- * `Authorization: Bearer <CRON_SECRET>` (the route checks it again).
+ * Machine-to-machine exceptions: /api/cron/* passes with
+ * `Authorization: Bearer <CRON_SECRET>` (the route checks it again), and
+ * POST /api/webhooks/wix-chat, whose route checks the secret in its body.
  */
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const isApi = pathname === "/api" || pathname.startsWith("/api/");
 
   if (pathname.startsWith("/api/cron/") && hasValidCronSecret(request)) {
+    return NextResponse.next();
+  }
+
+  // Wix automation → website chat webhook. Wix's "Send HTTP request" action
+  // can't send headers, so the secret is in the JSON body and the route
+  // itself rejects any request without it (src/app/api/webhooks/wix-chat).
+  if (pathname === CHAT_WEBHOOK_PATH && request.method === "POST") {
     return NextResponse.next();
   }
 

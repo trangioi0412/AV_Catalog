@@ -102,87 +102,175 @@ describe("CMS collections", () => {
   });
 });
 
-describe("Blog", () => {
-  it("creates a draft post as the configured member, with Ricos content and cover image", async () => {
+describe("Blog (vi/en pairs)", () => {
+  type Post = { id: string; language?: string; translationId?: string; status?: string; title?: string; excerpt?: string; memberId?: string; richContent?: unknown; url?: unknown; hasUnpublishedChanges?: boolean };
+
+  /** In-memory Wix Blog: answers the calls blog code makes. */
+  function fakeBlog(posts: Post[]) {
+    api.mockImplementation(async (path: string, method?: string) => {
+      const get = path.match(/^blog\/v3\/draft-posts\/([^/?]+)\?/);
+      if (get && method === "GET") return { draftPost: posts.find((p) => p.id === decodeURIComponent(get[1])) };
+      if (path === "blog/v3/draft-posts/query") {
+        const body = api.mock.calls[api.mock.calls.length - 1][2] as { query: { filter?: { translationId?: string } } };
+        const tr = body.query.filter?.translationId;
+        return { draftPosts: tr ? posts.filter((p) => p.translationId === tr) : posts };
+      }
+      if (path === "blog/v3/draft-posts" && method === "POST") return { draftPost: { id: "new-vi" } };
+      if (path.startsWith("blog/v3/multilingual/draft/")) return { draftPost: { id: "new-en" } };
+      return {};
+    });
+  }
+
+  const calls = () => api.mock.calls.map((c) => `${c[1]} ${c[0]}`);
+  const bodyOf = (method: string, path: string) =>
+    api.mock.calls.find((c) => c[1] === method && c[0] === path)?.[2] as Record<string, unknown> | undefined;
+
+  const pair: Post[] = [
+    { id: "vi1", language: "vi", translationId: "t1", status: "PUBLISHED", title: "Tin", excerpt: "Tóm tắt", richContent: { nodes: [{ type: "VIDEO" }] }, url: { base: "https://s", path: "/post/tin" } },
+    { id: "en1", language: "en", translationId: "t1", status: "PUBLISHED", title: "News", excerpt: "Summary" },
+  ];
+
+  it("creates the Vietnamese post, then its English translation, both as drafts", async () => {
     vi.stubEnv("WIX_BLOG_MEMBER_ID", "member-1");
-    api.mockResolvedValue({ draftPost: { id: "post-1" } });
-    await saveItem(
+    fakeBlog([]);
+    const res = await saveItem(
       mod("news"),
       null,
-      { title: "Tin mới", excerpt: "", coverImage: "wix:image://v1/c~mv2.jpg/c.jpg#originWidth=1200&originHeight=630", content: [
+      {
+        ...newItemValues(mod("news")),
+        title: "Tin mới",
+        titleEn: "New post",
+        coverImage: "wix:image://v1/c~mv2.jpg/c.jpg#originWidth=1200&originHeight=630",
+        content: [
           { id: "a", kind: "paragraph", text: "Đoạn 1" },
           { id: "s", kind: "spacer" },
           { id: "i", kind: "image", image: "wix:image://v1/x~mv2.jpg/x.jpg#originWidth=800&originHeight=600", caption: "Ảnh", alt: "" },
-        ] },
+        ],
+        contentEn: [{ id: "e", kind: "paragraph", text: "Paragraph 1" }],
+      },
       [],
       false
     );
-    const [path, method, body] = api.mock.calls[0];
-    expect(path).toBe("blog/v3/draft-posts");
-    expect(method).toBe("POST");
-    const { draftPost, publish } = body as { draftPost: Record<string, unknown>; publish: boolean };
+    expect(res).toEqual({ id: "new-vi" });
+    expect(calls()).toEqual(["POST blog/v3/draft-posts", "POST blog/v3/multilingual/draft/new-vi", "PATCH blog/v3/draft-posts/new-en"]);
+
+    const { draftPost, publish } = bodyOf("POST", "blog/v3/draft-posts") as { draftPost: Record<string, unknown>; publish: boolean };
     expect(publish).toBe(false);
-    expect(draftPost).toMatchObject({ title: "Tin mới", excerpt: "", memberId: "member-1" });
+    expect(draftPost).toMatchObject({ title: "Tin mới", language: "vi", memberId: "member-1" });
     const nodes = (draftPost.richContent as { nodes: { type: string }[] }).nodes;
     expect(nodes.map((n) => n.type)).toEqual(["PARAGRAPH", "PARAGRAPH", "IMAGE"]);
     expect(nodes[2]).toMatchObject({ imageData: { image: { src: { id: "x~mv2.jpg" }, width: 800, height: 600 } } });
     expect(draftPost.media).toMatchObject({ wixMedia: { image: { id: "c~mv2.jpg", width: 1200, height: 630 } }, displayed: true });
+
+    expect(bodyOf("POST", "blog/v3/multilingual/draft/new-vi")).toEqual({ language: "en" });
+    const en = bodyOf("PATCH", "blog/v3/draft-posts/new-en") as { draftPost: Record<string, unknown>; action: string };
+    expect(en.action).toBe("UPDATE");
+    expect(en.draftPost).toMatchObject({ title: "New post", excerpt: "", media: { displayed: true } });
+    expect((en.draftPost.richContent as { nodes: unknown[] }).nodes).toHaveLength(1);
   });
 
-  it("falls back to the author of the latest post when no member is configured", async () => {
-    api.mockResolvedValueOnce({ draftPosts: [{ memberId: "m-latest" }] }).mockResolvedValueOnce({ draftPost: { id: "p" } });
-    await saveItem(mod("news"), null, { ...newItemValues(mod("news")), title: "T" }, [], true);
-    expect((api.mock.calls[1][2] as { draftPost: { memberId: string } }).draftPost.memberId).toBe("m-latest");
-    expect((api.mock.calls[1][2] as { publish: boolean }).publish).toBe(true);
+  it("requires the English title and publishes both posts only after both exist", async () => {
+    vi.stubEnv("WIX_BLOG_MEMBER_ID", "member-1");
+    fakeBlog([]);
+    const err = await saveItem(mod("news"), null, { ...newItemValues(mod("news")), title: "T" }, [], true).catch((e) => e);
+    expect(err.fieldErrors).toEqual({ titleEn: "Bắt buộc nhập." });
+    expect(api).not.toHaveBeenCalled();
+
+    await saveItem(mod("news"), null, { ...newItemValues(mod("news")), title: "T", titleEn: "T en" }, [], true);
+    expect(calls().at(-1)).toBe("POST blog/v3/draft-posts/new-vi/publish");
+    expect((bodyOf("PATCH", "blog/v3/draft-posts/new-en") as { action: string }).action).toBe("UPDATE_PUBLISH");
   });
 
-  it("updates with UPDATE_PUBLISH when saving and publishing", async () => {
-    api.mockResolvedValue({});
-    await saveItem(mod("news"), "p1", { title: "Sửa" }, ["title"], true);
-    expect(api).toHaveBeenCalledWith("blog/v3/draft-posts/p1", "PATCH", { draftPost: { title: "Sửa" }, action: "UPDATE_PUBLISH" });
+  it("keeps the Vietnamese draft and warns when the English post cannot be created", async () => {
+    vi.stubEnv("WIX_BLOG_MEMBER_ID", "member-1");
+    fakeBlog([]);
+    const base = api.getMockImplementation()!;
+    api.mockImplementation(async (path, method, body) => {
+      if (String(path).startsWith("blog/v3/multilingual/")) throw new Error("ALREADY_EXISTS");
+      return base(path, method, body);
+    });
+    const res = await saveItem(mod("news"), null, { ...newItemValues(mod("news")), title: "T", titleEn: "E" }, [], true);
+    expect(res.id).toBe("new-vi");
+    expect(res.warning).toMatch(/chưa tạo được bài tiếng Anh/);
+    expect(calls()).not.toContain("POST blog/v3/draft-posts/new-vi/publish");
   });
 
-  it("writes kept nodes back unchanged and refuses an image block without an image", async () => {
-    api.mockResolvedValue({});
-    const video = { type: "VIDEO", id: "v1", videoData: { video: { src: { id: "video/x" } } } };
-    const content = [{ id: "e", kind: "embed", label: "Video", raw: video, orig: "embed" }] as FormValues["content"];
-    await saveItem(mod("news"), "p1", { content }, ["content"], false);
-    expect(api).toHaveBeenCalledWith("blog/v3/draft-posts/p1", "PATCH", { draftPost: { richContent: { nodes: [video] } }, action: "UPDATE" });
+  it("loads both languages of a pair into one form", async () => {
+    fakeBlog(pair);
+    const item = await getEditableItem(mod("news"), "vi1", "https://s");
+    expect(item).toMatchObject({ id: "vi1", title: "Tin", status: "PUBLISHED", hasUnpublishedChanges: false, url: "https://s/post/tin" });
+    expect(item.values).toMatchObject({ title: "Tin", excerpt: "Tóm tắt", titleEn: "News", excerptEn: "Summary" });
+    expect(item.values.content).toMatchObject([{ kind: "embed", label: "Video" }]);
+  });
 
+  it("flags a post without an English translation", async () => {
+    fakeBlog([{ id: "solo", language: "vi", status: "UNPUBLISHED", title: "Một mình" }]);
+    const item = await getEditableItem(mod("news"), "solo", "");
+    expect(item.hasUnpublishedChanges).toBe(true);
+    expect(item.values.titleEn).toBe("");
+  });
+
+  it("sends each language only its own changed fields; the cover goes to both", async () => {
+    fakeBlog(pair);
+    await saveItem(mod("news"), "vi1", { titleEn: "News 2", coverImage: "" }, ["titleEn", "coverImage"], false);
+    expect(bodyOf("PATCH", "blog/v3/draft-posts/vi1")).toEqual({ draftPost: { media: { displayed: false, custom: false } }, action: "UPDATE" });
+    expect(bodyOf("PATCH", "blog/v3/draft-posts/en1")).toEqual({
+      draftPost: { title: "News 2", media: { displayed: false, custom: false } },
+      action: "UPDATE",
+    });
+  });
+
+  it("publishes the untouched language too when saving with publish", async () => {
+    fakeBlog(pair);
+    await saveItem(mod("news"), "vi1", { title: "Sửa" }, ["title"], true);
+    expect(bodyOf("PATCH", "blog/v3/draft-posts/vi1")).toEqual({ draftPost: { title: "Sửa" }, action: "UPDATE_PUBLISH" });
+    expect(calls()).toContain("POST blog/v3/draft-posts/en1/publish");
+  });
+
+  it("creates a missing English translation on save, with its fields required", async () => {
+    fakeBlog([{ id: "solo", language: "vi", status: "UNPUBLISHED", title: "Một mình" }]);
+    const err = await saveItem(mod("news"), "solo", { title: "Một mình 2", titleEn: "" }, ["title"], false).catch((e) => e);
+    expect(err.fieldErrors).toEqual({ titleEn: "Bắt buộc nhập." });
+    expect(calls().filter((c) => !c.startsWith("GET"))).toEqual([]);
+
+    api.mockClear();
+    await saveItem(mod("news"), "solo", { ...newItemValues(mod("news")), title: "Một mình 2", titleEn: "Alone" }, ["title"], false);
+    expect(calls()).toContain("POST blog/v3/multilingual/draft/solo");
+    expect(bodyOf("PATCH", "blog/v3/draft-posts/new-en")).toMatchObject({ draftPost: { title: "Alone" }, action: "UPDATE" });
+  });
+
+  it("refuses an image block without an image before any write", async () => {
+    fakeBlog(pair);
     const empty = [{ id: "i", kind: "image", image: "" }] as FormValues["content"];
-    await expect(saveItem(mod("news"), "p1", { content: empty }, ["content"], false)).rejects.toMatchObject({
+    await expect(saveItem(mod("news"), "vi1", { content: empty }, ["content"], false)).rejects.toMatchObject({
       fieldErrors: { content: expect.stringMatching(/chưa có ảnh/) },
     });
-    expect(api).toHaveBeenCalledTimes(1);
+    expect(calls().filter((c) => c.startsWith("PATCH"))).toEqual([]);
   });
 
-  it("reverts a published post to draft before deleting it", async () => {
-    api.mockResolvedValueOnce({ draftPost: { status: "PUBLISHED" } }).mockResolvedValue({});
-    await deleteItem(mod("news"), "p1");
-    expect(api.mock.calls.map((c) => [c[0], c[1]])).toEqual([
-      ["blog/v3/draft-posts/p1?fieldsets=RICH_CONTENT&fieldsets=URL", "GET"],
-      ["blog/v3/draft-posts/p1", "PATCH"],
-      ["blog/v3/draft-posts/p1", "DELETE"],
+  it("reverts and deletes both posts", async () => {
+    fakeBlog(pair);
+    await deleteItem(mod("news"), "vi1");
+    expect(calls().filter((c) => !c.startsWith("GET") && !c.includes("query"))).toEqual([
+      "PATCH blog/v3/draft-posts/vi1",
+      "DELETE blog/v3/draft-posts/vi1",
+      "PATCH blog/v3/draft-posts/en1",
+      "DELETE blog/v3/draft-posts/en1",
     ]);
-    expect(api.mock.calls[1][2]).toMatchObject({ action: "UPDATE_REVERT_TO_DRAFT" });
   });
 
-  it("publishes and unpublishes", async () => {
-    api.mockResolvedValue({});
-    await changePublishState(mod("news"), "p1", "publish");
-    await changePublishState(mod("news"), "p1", "unpublish");
-    expect(api.mock.calls[0].slice(0, 2)).toEqual(["blog/v3/draft-posts/p1/publish", "POST"]);
-    expect(api.mock.calls[1][2]).toMatchObject({ action: "UPDATE_REVERT_TO_DRAFT" });
-  });
+  it("publishes and unpublishes both posts, and refuses to publish half a pair", async () => {
+    fakeBlog(pair.map((p) => ({ ...p, status: "UNPUBLISHED" })));
+    await changePublishState(mod("news"), "vi1", "publish");
+    expect(calls()).toEqual(expect.arrayContaining(["POST blog/v3/draft-posts/vi1/publish", "POST blog/v3/draft-posts/en1/publish"]));
 
-  it("loads rich posts as editable blocks", async () => {
-    api.mockResolvedValue({
-      draftPost: { title: "T", status: "PUBLISHED", richContent: { nodes: [{ type: "VIDEO" }] }, url: { base: "https://s", path: "/post/t" } },
-    });
-    const item = await getEditableItem(mod("news"), "p1", "https://s");
-    expect(item.lockedFields).toEqual([]);
-    expect(item.values.content).toMatchObject([{ kind: "embed", label: "Video" }]);
-    expect(item.url).toBe("https://s/post/t");
+    fakeBlog(pair);
+    api.mockClear();
+    await changePublishState(mod("news"), "en1", "unpublish");
+    expect(calls().filter((c) => c.startsWith("PATCH"))).toEqual(["PATCH blog/v3/draft-posts/vi1", "PATCH blog/v3/draft-posts/en1"]);
+
+    fakeBlog([{ id: "solo", language: "vi", status: "UNPUBLISHED" }]);
+    await expect(changePublishState(mod("news"), "solo", "publish")).rejects.toThrow(/Chưa có bài tiếng Anh/);
   });
 });
 

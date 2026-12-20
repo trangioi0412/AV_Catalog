@@ -19,6 +19,8 @@ import type { FormValues } from "@/lib/utils/contentValues";
 export interface ContentActionResult {
   ok: boolean;
   id?: string;
+  /** Saved, but something needs attention (e.g. the English post could not be created). */
+  warning?: string;
   error?: string;
   fieldErrors?: Record<string, string>;
 }
@@ -109,9 +111,9 @@ export async function saveContentAction(input: {
     await requireUser("editor");
     const data = saveInput.parse(input);
     const mod = liveModule(data.module);
-    const { id } = await saveItem(mod, data.id, data.values as FormValues, data.dirty, data.publish);
+    const { id, warning } = await saveItem(mod, data.id, data.values as FormValues, data.dirty, data.publish);
     refresh(mod, id);
-    return { ok: true, id };
+    return { ok: true, id, warning };
   } catch (err) {
     return failure(err);
   }

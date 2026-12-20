@@ -189,6 +189,21 @@
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
   }
+  /* The dashboard shell scrolls its own content area; the document itself must
+     never scroll, or a second scrollbar appears and drags the shell off-screen. */
+  html:has(body [data-app-shell]) {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  /* `clip` (unlike `hidden`) cannot be scrolled even by script, focus() or
+     scrollIntoView; `relative` makes body the containing block of stray
+     absolutely positioned elements so they are clipped instead of growing html. */
+  html:has(body [data-app-shell]) body {
+    position: relative;
+    height: 100%;
+    overflow: clip;
+  }
 
   /* ── Accessible focus-visible ring ────────────────────────────────────── */
   :focus-visible {

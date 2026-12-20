@@ -60,7 +60,16 @@ export interface FormField {
 export interface FormSection {
   title: string;
   fields: FormField[];
+  /** Consecutive `pair` sections sit side by side on wide screens (e.g. Vietnamese | English). */
+  pair?: boolean;
+  /** Offers "translate from Vietnamese": target field key → source field key (same type). */
+  translateFrom?: Record<string, string>;
 }
+
+/** Blog: form keys of the English post of a vi/en pair → the post field they hold. */
+export const BLOG_EN_KEYS = { titleEn: "title", excerptEn: "excerpt", contentEn: "content" } as const;
+/** Blog: form keys of the Vietnamese post. */
+export const BLOG_VI_KEYS = { title: "title", excerpt: "excerpt", content: "content" } as const;
 
 export interface ContentCapabilities {
   create: boolean;
@@ -208,13 +217,18 @@ export const CONTENT_FORMS: Partial<Record<ContentModuleKey, ContentForm>> = {
 
   news: {
     capabilities: { create: true, update: true, delete: true, publish: true },
+    note: "Mỗi tin tức gồm 2 bài trên Wix Blog: tiếng Việt và tiếng Anh. Lưu, public và xoá áp dụng cho cả hai.",
     sections: [
       {
-        title: "Bài viết",
+        title: "Chung",
+        fields: [{ key: "coverImage", label: "Ảnh bìa", type: "image", help: "Dùng cho cả bài tiếng Việt và tiếng Anh." }],
+      },
+      {
+        title: "Tiếng Việt",
+        pair: true,
         fields: [
           { key: "title", label: "Tiêu đề", type: "text", required: true, maxLength: 200, wide: true },
           { key: "excerpt", label: "Đoạn trích", type: "textarea", maxLength: 500, wide: true, help: "Để trống: Wix tự tạo từ nội dung." },
-          { key: "coverImage", label: "Ảnh bìa", type: "image" },
           {
             key: "content",
             label: "Nội dung",
@@ -222,6 +236,16 @@ export const CONTENT_FORMS: Partial<Record<ContentModuleKey, ContentForm>> = {
             wide: true,
             help: "Thêm đoạn văn, tiêu đề, ảnh và khoảng trống; dùng mũi tên để đổi thứ tự. Video, danh sách, bảng… được giữ nguyên, sửa trên Wix.",
           },
+        ],
+      },
+      {
+        title: "English",
+        pair: true,
+        translateFrom: { titleEn: "title", excerptEn: "excerpt", contentEn: "content" },
+        fields: [
+          { key: "titleEn", label: "Title", type: "text", required: true, maxLength: 200, wide: true },
+          { key: "excerptEn", label: "Excerpt", type: "textarea", maxLength: 500, wide: true, help: "Để trống: Wix tự tạo từ nội dung." },
+          { key: "contentEn", label: "Content", type: "blocks", wide: true },
         ],
       },
     ],

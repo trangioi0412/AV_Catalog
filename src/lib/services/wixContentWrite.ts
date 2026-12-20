@@ -16,7 +16,14 @@
 
 import { wixApiFetch, wixDataFetch, WixServerClientError } from "@/lib/wix/server-client";
 import type { ContentModule } from "@/config/contentModules";
-import { formFields, getContentForm, type ContentForm, type FormField } from "@/config/contentForms";
+import {
+  BLOG_EN_KEYS,
+  BLOG_VI_KEYS,
+  formFields,
+  getContentForm,
+  type ContentForm,
+  type FormField,
+} from "@/config/contentForms";
 import {
   convertFields,
   emptyFormValue,
@@ -164,10 +171,13 @@ interface DraftPost {
   title?: string;
   excerpt?: string;
   memberId?: string;
+  /** "vi" | "en" on this site; the two posts of one article share `translationId`. */
+  language?: string;
+  translationId?: string;
   status?: string;
   hasUnpublishedChanges?: boolean;
   richContent?: unknown;
-  media?: { wixMedia?: { image?: { id?: string; url?: string } } };
+  media?: { wixMedia?: { image?: { id?: string; url?: string }; videoV2?: unknown } };
   url?: unknown;
 }
 
@@ -203,22 +213,70 @@ async function blogGetDraft(id: string): Promise<DraftPost> {
   return res.draftPost;
 }
 
-async function blogGet(form: ContentForm, id: string): Promise<EditableItem> {
+// Every article is a Vietnamese post plus its English translation, linked by
+// `translationId` (Wix Multilingual). The editor shows both side by side and
+// every save / publish / delete covers both posts.
+
+type BlogLang = "vi" | "en";
+const BLOG_LANGS: readonly BlogLang[] = ["vi", "en"];
+const BLOG_LANG_KEYS: Record<BlogLang, Record<string, string>> = { vi: BLOG_VI_KEYS, en: BLOG_EN_KEYS };
+const OTHER_LANG: Record<BlogLang, BlogLang> = { vi: "en", en: "vi" };
+const BLOG_COVER_KEY = "coverImage";
+const LANG_NAME: Record<BlogLang, string> = { vi: "tiếng Việt", en: "tiếng Anh" };
+
+interface BlogPair {
+  vi: DraftPost | null;
+  en: DraftPost | null;
+}
+
+function blogLang(post: DraftPost): BlogLang {
+  return post.language === "en" ? "en" : "vi";
+}
+
+/** Form keys one language's post is written from (its own fields plus the shared cover). */
+function blogKeysOf(lang: BlogLang): string[] {
+  return [...Object.keys(BLOG_LANG_KEYS[lang]), BLOG_COVER_KEY];
+}
+
+/** The post `id` and its translation in the other language, if any. */
+async function blogPair(id: string): Promise<BlogPair> {
   const post = await blogGetDraft(id);
-  const raw: Record<string, unknown> = {
-    title: post.title ?? "",
-    excerpt: post.excerpt ?? "",
-    coverImage: blogCover(post),
-    content: post.richContent ?? null,
-  };
+  const lang = blogLang(post);
+  const pair: BlogPair = { vi: null, en: null };
+  pair[lang] = post;
+  if (post.translationId) {
+    const res = (await wixApiFetch("blog/v3/draft-posts/query", "POST", {
+      query: { filter: { translationId: post.translationId }, paging: { limit: 10 } },
+    })) as { draftPosts?: DraftPost[] };
+    const other = OTHER_LANG[lang];
+    const sibling = (res.draftPosts ?? []).find((p) => p.id && p.id !== post.id && blogLang(p) === other);
+    if (sibling?.id) pair[other] = await blogGetDraft(sibling.id);
+  }
+  return pair;
+}
+
+async function blogGet(form: ContentForm, id: string): Promise<EditableItem> {
+  const pair = await blogPair(id);
+  const main = (pair.vi ?? pair.en)!;
+  const raw: Record<string, unknown> = { [BLOG_COVER_KEY]: blogCover(main) };
+  for (const lang of BLOG_LANGS) {
+    const post = pair[lang];
+    for (const [key, field] of Object.entries(BLOG_LANG_KEYS[lang])) {
+      raw[key] = field === "content" ? (post?.richContent ?? null) : ((post?.[field as "title" | "excerpt"] as string) ?? "");
+    }
+  }
+  const { vi, en } = pair;
+  const pending =
+    !vi || !en || vi.hasUnpublishedChanges === true || en.hasUnpublishedChanges === true || vi.status !== en.status;
   return {
     id,
-    title: post.title ?? "",
+    title: main.title ?? "",
     values: valuesFrom(formFields(form), (k) => raw[k]),
-    status: post.status ?? null,
-    hasUnpublishedChanges: post.hasUnpublishedChanges === true,
-    lockedFields: [],
-    url: post.status === "PUBLISHED" ? urlOf(post.url) : null,
+    status: main.status ?? null,
+    hasUnpublishedChanges: pending,
+    // A video cover can't be shown or edited here; locking it keeps a save from replacing it.
+    lockedFields: main.media?.wixMedia?.videoV2 ? [BLOG_COVER_KEY] : [],
+    url: main.status === "PUBLISHED" ? urlOf(main.url) : null,
   };
 }
 
@@ -234,51 +292,128 @@ async function blogMemberId(): Promise<string> {
   return memberId;
 }
 
-/** Converted form data → draftPost fields (only the keys present in `data`). */
-function blogDraftFields(data: Record<string, unknown>): Record<string, unknown> {
+/** Converted form data → draftPost fields of one language (only the keys present in `data`). */
+function blogDraftFields(data: Record<string, unknown>, lang: BlogLang): Record<string, unknown> {
   const draft: Record<string, unknown> = {};
-  if ("title" in data) draft.title = data.title ?? "";
-  if ("excerpt" in data) draft.excerpt = data.excerpt ?? "";
-  // Already a Ricos document: convertFields turned the editor blocks into one.
-  if ("content" in data) draft.richContent = data.content ?? { nodes: [] };
-  if ("coverImage" in data) draft.media = blogMedia(data.coverImage) ?? { displayed: false, custom: false };
+  for (const [key, field] of Object.entries(BLOG_LANG_KEYS[lang])) {
+    if (!(key in data)) continue;
+    // Already a Ricos document: convertFields turned the editor blocks into one.
+    if (field === "content") draft.richContent = data[key] ?? { nodes: [] };
+    else draft[field] = data[key] ?? "";
+  }
+  if (BLOG_COVER_KEY in data) draft.media = blogMedia(data[BLOG_COVER_KEY]) ?? { displayed: false, custom: false };
   return draft;
 }
 
-async function blogCreate(form: ContentForm, values: FormValues, publish: boolean): Promise<string> {
-  const data = validate(form, values, allKeys(form));
-  const draftPost = { ...blogDraftFields(data), memberId: await blogMemberId() };
-  const res = (await wixApiFetch("blog/v3/draft-posts", "POST", { draftPost, publish })) as { draftPost?: DraftPost };
-  if (!res.draftPost?.id) throw new ContentWriteError("Wix không trả về ID của bài vừa tạo.");
+function blogPostPath(id: string): string {
+  return `blog/v3/draft-posts/${encodeURIComponent(id)}`;
+}
+
+/** Copies a post into `lang` (Wix Translate Draft); the copy shares the source's translationId. */
+async function blogTranslateCopy(sourceId: string, lang: BlogLang): Promise<string> {
+  const res = (await wixApiFetch(`blog/v3/multilingual/draft/${encodeURIComponent(sourceId)}`, "POST", { language: lang })) as {
+    draftPost?: DraftPost;
+  };
+  if (!res.draftPost?.id) throw new ContentWriteError(`Wix không trả về ID của bài ${LANG_NAME[lang]} vừa tạo.`);
   return res.draftPost.id;
 }
 
+async function blogRevertIfPublished(post: DraftPost): Promise<void> {
+  if (post.status === "PUBLISHED") {
+    await wixApiFetch(blogPostPath(post.id!), "PATCH", { draftPost: {}, action: "UPDATE_REVERT_TO_DRAFT" });
+  }
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message.slice(0, 200) : String(err);
+}
+
+/**
+ * Creates the Vietnamese post, then its English translation. Both stay drafts
+ * until both exist, so a failure never leaves one language published alone.
+ */
+async function blogCreate(
+  form: ContentForm,
+  values: FormValues,
+  publish: boolean
+): Promise<{ id: string; warning?: string }> {
+  const data = validate(form, values, allKeys(form));
+  const draftPost = { ...blogDraftFields(data, "vi"), language: "vi", memberId: await blogMemberId() };
+  const res = (await wixApiFetch("blog/v3/draft-posts", "POST", { draftPost, publish: false })) as { draftPost?: DraftPost };
+  const viId = res.draftPost?.id;
+  if (!viId) throw new ContentWriteError("Wix không trả về ID của bài vừa tạo.");
+
+  try {
+    const enId = await blogTranslateCopy(viId, "en");
+    await wixApiFetch(blogPostPath(enId), "PATCH", {
+      draftPost: blogDraftFields(data, "en"),
+      action: publish ? "UPDATE_PUBLISH" : "UPDATE",
+    });
+  } catch (err) {
+    return {
+      id: viId,
+      warning: `Đã tạo bài tiếng Việt (nháp) nhưng chưa tạo được bài tiếng Anh: ${errorText(err)}. Bấm Lưu để thử lại.`,
+    };
+  }
+  if (publish) await wixApiFetch(`${blogPostPath(viId)}/publish`, "POST", {});
+  return { id: viId };
+}
+
+/**
+ * Saves both languages. Each existing post gets only its changed fields; a
+ * missing translation is created from the other post and written in full, so
+ * its fields must be filled in. Everything is validated before the first write.
+ */
 async function blogUpdate(form: ContentForm, id: string, values: FormValues, dirty: string[], publish: boolean): Promise<void> {
-  const data = validate(form, values, dirty);
-  await wixApiFetch(`blog/v3/draft-posts/${encodeURIComponent(id)}`, "PATCH", {
-    draftPost: blogDraftFields(data),
-    action: publish ? "UPDATE_PUBLISH" : "UPDATE",
+  const pair = await blogPair(id);
+  const plans = BLOG_LANGS.map((lang) => {
+    const post = pair[lang];
+    // A new translation is copied with the source's cover (image or video), so
+    // the cover is only written when the editor changed it.
+    const own = Object.keys(BLOG_LANG_KEYS[lang]);
+    const keys = post
+      ? dirty.filter((k) => blogKeysOf(lang).includes(k))
+      : [...own, ...(dirty.includes(BLOG_COVER_KEY) ? [BLOG_COVER_KEY] : [])];
+    return { lang, post, data: keys.length > 0 ? validate(form, values, keys) : null };
   });
+
+  for (const { lang, post, data } of plans) {
+    const action = publish ? "UPDATE_PUBLISH" : "UPDATE";
+    if (!post) {
+      const source = pair[OTHER_LANG[lang]]!;
+      const newId = await blogTranslateCopy(source.id!, lang);
+      await wixApiFetch(blogPostPath(newId), "PATCH", { draftPost: blogDraftFields(data!, lang), action });
+    } else if (data) {
+      await wixApiFetch(blogPostPath(post.id!), "PATCH", { draftPost: blogDraftFields(data, lang), action });
+    } else if (publish) {
+      await wixApiFetch(`${blogPostPath(post.id!)}/publish`, "POST", {});
+    }
+  }
 }
 
 async function blogDelete(id: string): Promise<void> {
-  const current = await blogGetDraft(id);
-  // A published post can't be deleted directly: revert it to draft first (Wix Blog docs).
-  if (current.status === "PUBLISHED") {
-    await wixApiFetch(`blog/v3/draft-posts/${encodeURIComponent(id)}`, "PATCH", { draftPost: {}, action: "UPDATE_REVERT_TO_DRAFT" });
+  const pair = await blogPair(id);
+  for (const post of [pair.vi, pair.en]) {
+    if (!post?.id) continue;
+    // A published post can't be deleted directly: revert it to draft first (Wix Blog docs).
+    await blogRevertIfPublished(post);
+    // Not permanent: the post goes to the Wix Blog trash bin and can be restored there.
+    await wixApiFetch(blogPostPath(post.id), "DELETE");
   }
-  // Not permanent: the post goes to the Wix Blog trash bin and can be restored there.
-  await wixApiFetch(`blog/v3/draft-posts/${encodeURIComponent(id)}`, "DELETE");
 }
 
 async function blogPublishState(id: string, action: PublishAction): Promise<void> {
+  if (action === "cancel") throw new ContentWriteError("Bài viết không có thao tác huỷ.");
+  const pair = await blogPair(id);
   if (action === "publish") {
-    await wixApiFetch(`blog/v3/draft-posts/${encodeURIComponent(id)}/publish`, "POST", {});
-  } else if (action === "unpublish") {
-    await wixApiFetch(`blog/v3/draft-posts/${encodeURIComponent(id)}`, "PATCH", { draftPost: {}, action: "UPDATE_REVERT_TO_DRAFT" });
-  } else {
-    throw new ContentWriteError("Bài viết không có thao tác huỷ.");
+    const missing = BLOG_LANGS.find((lang) => !pair[lang]);
+    if (missing) {
+      throw new ContentWriteError(`Chưa có bài ${LANG_NAME[missing]}: mở bài, điền đủ 2 ngôn ngữ rồi bấm Lưu & Public.`);
+    }
+    for (const post of [pair.vi!, pair.en!]) await wixApiFetch(`${blogPostPath(post.id!)}/publish`, "POST", {});
+    return;
   }
+  for (const post of [pair.vi, pair.en]) if (post) await blogRevertIfPublished(post);
 }
 
 // ─── Events (v3) ───────────────────────────────────────────────────────────
@@ -417,7 +552,7 @@ export async function saveItem(
   values: FormValues,
   dirty: string[],
   publish: boolean
-): Promise<{ id: string }> {
+): Promise<{ id: string; warning?: string }> {
   const form = formOf(mod);
   if (id ? !form.capabilities.update : !form.capabilities.create) throw new ContentWriteError("Thao tác này không được hỗ trợ.");
   if (publish && !form.capabilities.publish) throw new ContentWriteError(`${mod.label} không có chế độ public riêng.`);
@@ -426,7 +561,7 @@ export async function saveItem(
 
   try {
     if (!id) {
-      if (mod.source === "blog") return { id: await blogCreate(form, values, publish) };
+      if (mod.source === "blog") return await blogCreate(form, values, publish);
       if (mod.source === "events") return { id: await eventCreate(form, values, publish) };
       return { id: await cmsCreate(mod, form, values) };
     }

@@ -350,7 +350,7 @@ function SidebarContent({
       </div>
 
       {/* Nav */}
-      <nav aria-label="Điều hướng chính" className={cn("flex-1 space-y-4 overflow-y-auto py-4", collapsed ? "px-2" : "px-3")}>
+      <nav aria-label="Điều hướng chính" className={cn("relative flex-1 space-y-4 overflow-y-auto py-4", collapsed ? "px-2" : "px-3")}>
         <NavLink item={OVERVIEW} active={isActivePath(pathname, OVERVIEW.href)} collapsed={collapsed} onNavigate={onNavigate} />
 
         <div className={cn("space-y-0.5", collapsed && "border-t border-sidebar-border pt-3")}>
@@ -611,7 +611,13 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-background">
+    // `relative` on the shell and on the scroll area: absolutely positioned
+    // descendants (sr-only inputs, Radix's hidden native <select>) otherwise
+    // take the viewport as containing block, sit at their in-flow offset deep
+    // inside the scrolled content and make <body> scroll too (a second scrollbar).
+    // `data-app-shell` also turns off document scrolling (globals.css) so nothing
+    // else that leaks (portals, toasts, browser autofill) can bring it back.
+    <div data-app-shell className="relative flex h-dvh w-full overflow-hidden bg-background">
       {/* ── Skip to content ───────────────────────────────────────────── */}
       <a
         href="#main-content"
@@ -631,7 +637,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* ── Main Content ──────────────────────────────────────────────── */}
-      <main id="main-content" className="flex min-w-0 flex-1 flex-col bg-muted/40">
+      <main id="main-content" className="flex min-h-0 min-w-0 flex-1 flex-col bg-muted/40">
         {/* Header */}
         <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-background/85 px-4 backdrop-blur-md sm:px-6">
           <div className="flex min-w-0 items-center gap-2">
@@ -687,7 +693,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
         </header>
 
         {/* Content Area */}
-        <div className="flex-1 overflow-y-auto">
+        <div className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <div className="w-full space-y-6 p-4 pb-bottom-nav sm:p-6 md:pb-8 lg:p-8">{children}</div>
         </div>
       </main>

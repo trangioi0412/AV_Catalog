@@ -141,6 +141,24 @@ interface DraftPostSummary {
   firstPublishedDate?: string;
   media?: { wixMedia?: { image?: { id?: string; url?: string }; videoV2?: { posters?: { url?: string }[] } } };
   url?: unknown;
+  language?: string;
+  translationId?: string;
+}
+
+/**
+ * The list shows one row per article: the Vietnamese post. Its English
+ * translation (same translationId) fills the "en" column and counts toward
+ * "unpublished changes".
+ */
+async function englishTranslations(posts: DraftPostSummary[]): Promise<Map<string, DraftPostSummary>> {
+  const ids = posts.map((p) => p.translationId).filter((t): t is string => !!t);
+  const out = new Map<string, DraftPostSummary>();
+  if (ids.length === 0) return out;
+  const res = (await wixApiFetch("blog/v3/draft-posts/query", "POST", {
+    query: { filter: { language: "en", translationId: { $in: ids } }, paging: { limit: 100 } },
+  })) as { draftPosts?: DraftPostSummary[] };
+  for (const p of res.draftPosts ?? []) if (p.translationId) out.set(p.translationId, p);
+  return out;
 }
 
 function blogCoverThumb(post: DraftPostSummary): string | null {
@@ -156,15 +174,18 @@ function blogCoverThumb(post: DraftPostSummary): string | null {
 async function listBlogPosts(opts: ListOptions, page: number, pageSize: number): Promise<ContentPage> {
   const res = (await wixApiFetch("blog/v3/draft-posts/query", "POST", {
     query: {
-      filter: titleFilter(opts.search),
+      filter: { language: "vi", ...titleFilter(opts.search) },
       sort: [{ fieldName: "editedDate", order: "DESC" }],
       paging: { limit: pageSize, offset: (page - 1) * pageSize },
     },
     fieldsets: ["URL"],
   })) as { draftPosts?: DraftPostSummary[]; pagingMetadata?: { total?: number } };
 
-  const rows = (res.draftPosts ?? []).map(
-    (p): ContentRow => ({
+  const posts = res.draftPosts ?? [];
+  const english = await englishTranslations(posts);
+  const rows = posts.map((p): ContentRow => {
+    const en = p.translationId ? english.get(p.translationId) : undefined;
+    return {
       id: p.id ?? "",
       title: p.title?.trim() || "(Chưa có tiêu đề)",
       subtitle: toText(p.excerpt),
@@ -172,11 +193,11 @@ async function listBlogPosts(opts: ListOptions, page: number, pageSize: number):
       date: p.editedDate ?? p.firstPublishedDate ?? null,
       url: p.status === "PUBLISHED" ? absoluteUrl(p.url) : null,
       status: p.status ?? null,
-      pendingChanges: p.hasUnpublishedChanges === true,
+      pendingChanges: p.hasUnpublishedChanges === true || !en || en.hasUnpublishedChanges === true || en.status !== p.status,
       active: null,
-      columns: {},
-    })
-  );
+      columns: { en: en ? en.title?.trim() || "(Chưa có tiêu đề)" : "Chưa có bản tiếng Anh" },
+    };
+  });
   return { rows, total: res.pagingMetadata?.total ?? rows.length };
 }
 
@@ -265,7 +286,9 @@ export async function listContentItems(mod: ContentModule, opts: ListOptions): P
 /** Item count of one area. */
 async function countItems(mod: ContentModule): Promise<number> {
   if (mod.source === "blog") {
-    const blog = (await wixApiFetch("blog/v3/draft-posts/query", "POST", { query: { paging: { limit: 1 } } })) as {
+    const blog = (await wixApiFetch("blog/v3/draft-posts/query", "POST", {
+      query: { filter: { language: "vi" }, paging: { limit: 1 } },
+    })) as {
       pagingMetadata?: { total?: number };
     };
     return blog.pagingMetadata?.total ?? 0;

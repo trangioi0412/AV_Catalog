@@ -32,6 +32,7 @@ import {
   Bot,
   Database,
   HardDrive,
+  MessagesSquare,
   type LucideIcon,
 } from "lucide-react";
 
@@ -169,6 +170,7 @@ export const CONTENT_MODULES: ContentModule[] = [
     },
     sort: { field: "publishedDate", order: "DESC" },
     searchFields: ["title"],
+    columns: [{ field: "en", label: "Bản tiếng Anh" }],
   },
   {
     key: "solutions",
@@ -250,6 +252,7 @@ export const CONTENT_MODULES: ContentModule[] = [
  * collection), so they belong to no single area.
  */
 export const SHARED_TOOLS: ContentTool[] = [
+  { href: "/admin/chat", label: "Tin nhắn website", icon: MessagesSquare },
   { href: "/admin/wix-translations", label: "Dịch đa ngôn ngữ", icon: Languages },
   { href: "/admin/tools/cms-translate", label: "Dịch CMS Anh → Việt", icon: Languages },
   { href: "/admin/tools/wix-translation-sync", label: "Wix Translation Sync", icon: RefreshCw },
