@@ -98,6 +98,15 @@ export function translationKeys(form: ContentForm): Set<string> {
   return new Set(Object.keys(form.translations?.keys ?? {}));
 }
 
+/** linh_vuc: the four title/content boxes of a field's page. */
+const LINH_VUC_BOXES = [1, 2, 3, 4] as const;
+/** linh_vuc: translated fields (Vietnamese field keys). */
+const LINH_VUC_TEXT_FIELDS = ["title", "moTa", ...LINH_VUC_BOXES.flatMap((n) => [`tieuDe${n}`, `noiDung${n}`])];
+/** linh_vuc: English form key → collection field (e.g. moTaEn → moTa). */
+const LINH_VUC_EN: Record<string, string> = Object.fromEntries(LINH_VUC_TEXT_FIELDS.map((f) => [`${f}En`, f]));
+/** "Dịch từ tiếng Việt": English form key → Vietnamese form key (same names as the fields). */
+const LINH_VUC_EN_FROM: Record<string, string> = LINH_VUC_EN;
+
 const CMS_LIVE_NOTE = "Collection này không có chế độ nháp: lưu xong là nội dung hiện ngay trên website.";
 const CMS_CAPS: ContentCapabilities = { create: true, update: true, delete: true, publish: false };
 
@@ -204,27 +213,43 @@ export const CONTENT_FORMS: Partial<Record<ContentModuleKey, ContentForm>> = {
     capabilities: CMS_CAPS,
     note:
       "Lưu xong là nội dung hiện ngay trên website. Phần English được ghi vào Wix Multilingual (trang /en); để trống thì trang tiếng Anh hiện nội dung tiếng Việt.",
-    translations: { locale: "en", keys: { titleEn: "title", decriptionEn: "decription" } },
+    translations: { locale: "en", keys: LINH_VUC_EN },
     sections: [
       {
         title: "Chung",
-        fields: [{ key: "image", label: "Ảnh đại diện", type: "image", help: "Dùng cho cả tiếng Việt và tiếng Anh." }],
+        fields: [
+          {
+            key: "icon",
+            label: "Icon",
+            type: "image",
+            help: "Dùng cho cả tiếng Việt và tiếng Anh. Icon SVG: dán link wix:vector://… từ Wix Media.",
+          },
+          { key: "thuTu", label: "Thứ tự hiển thị", type: "number", help: "Số nhỏ hiện trước." },
+        ],
       },
       {
         title: "Tiếng Việt",
         pair: true,
         fields: [
-          { key: "title", label: "Tên lĩnh vực", type: "text", required: true, maxLength: 200, wide: true },
-          { key: "decription", label: "Mô tả", type: "textarea", maxLength: 3000, wide: true },
+          { key: "title", label: "Tên lĩnh vực", type: "text", required: true, maxLength: 300, wide: true },
+          { key: "moTa", label: "Mô tả", type: "textarea", maxLength: 3000, wide: true },
+          ...LINH_VUC_BOXES.flatMap((n) => [
+            { key: `tieuDe${n}`, label: `Ô ${n} – Tiêu đề`, type: "text" as const, maxLength: 300, wide: true },
+            { key: `noiDung${n}`, label: `Ô ${n} – Nội dung`, type: "textarea" as const, maxLength: 3000, wide: true },
+          ]),
         ],
       },
       {
         title: "English",
         pair: true,
-        translateFrom: { titleEn: "title", decriptionEn: "decription" },
+        translateFrom: LINH_VUC_EN_FROM,
         fields: [
-          { key: "titleEn", label: "Name", type: "text", maxLength: 200, wide: true },
-          { key: "decriptionEn", label: "Description", type: "textarea", maxLength: 3000, wide: true },
+          { key: "titleEn", label: "Name", type: "text", maxLength: 300, wide: true },
+          { key: "moTaEn", label: "Description", type: "textarea", maxLength: 3000, wide: true },
+          ...LINH_VUC_BOXES.flatMap((n) => [
+            { key: `tieuDe${n}En`, label: `Box ${n} – Title`, type: "text" as const, maxLength: 300, wide: true },
+            { key: `noiDung${n}En`, label: `Box ${n} – Content`, type: "textarea" as const, maxLength: 3000, wide: true },
+          ]),
         ],
       },
     ],

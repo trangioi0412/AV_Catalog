@@ -195,16 +195,19 @@ export const CONTENT_MODULES: ContentModule[] = [
   {
     key: "fields",
     label: "Lĩnh vực",
-    description: "Các lĩnh vực ứng dụng (collection field).",
+    description: "Các lĩnh vực ứng dụng trên website (collection linh_vuc).",
     icon: Compass,
     source: "cms",
-    collectionId: "field",
+    collectionId: "linh_vuc",
     status: "live",
-    fields: { title: "title", subtitle: ["decription"], image: "image" },
-    // Filled from the Wix Multilingual "en" translation (wixContent.ts).
-    columns: [{ field: "en", label: "Bản tiếng Anh" }],
-    sort: { field: "title", order: "ASC" },
-    searchFields: ["title"],
+    fields: { title: "title", subtitle: ["moTa"], image: "icon" },
+    columns: [
+      { field: "thuTu", label: "Thứ tự" },
+      // Filled from the Wix Multilingual "en" translation (wixContent.ts).
+      { field: "en", label: "Bản tiếng Anh" },
+    ],
+    sort: { field: "thuTu", order: "ASC" },
+    searchFields: ["title", "moTa"],
   },
   {
     key: "projects",

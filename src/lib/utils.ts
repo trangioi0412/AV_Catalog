@@ -62,6 +62,12 @@ export function transformWixImageUrl(wixUrl?: any): string {
     return `https://static.wixstatic.com/media/${fileId}`;
   }
   
+  // Handle vector (SVG) URLs (wix:vector://v1/<id>/<name>) — served from /shapes/
+  if (urlStr.startsWith("wix:vector://v1/")) {
+    const fileId = urlStr.replace("wix:vector://v1/", "").split(/[/#]/)[0];
+    return `https://static.wixstatic.com/shapes/${fileId}`;
+  }
+
   // Handle document URLs (wix:document://v1/...)
   if (urlStr.startsWith("wix:document://v1/")) {
     const cleanPath = urlStr.replace("wix:document://v1/", "");

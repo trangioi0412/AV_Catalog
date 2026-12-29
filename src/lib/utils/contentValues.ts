@@ -353,10 +353,18 @@ export function parseWixImage(value: string): WixImageInfo | null {
   return null;
 }
 
+/** Public URL of a Wix vector (SVG) value, wix:vector://v1/<id>/<name>; null for anything else. */
+export function wixVectorUrl(value: string): string | null {
+  const m = value.trim().match(/^wix:vector:\/\/v1\/([^/#]+)/);
+  return m ? `https://static.wixstatic.com/shapes/${m[1]}` : null;
+}
+
 /** Preview URL for any image value the editor holds. */
 export function imagePreviewUrl(value: string): string | null {
   const info = parseWixImage(value);
   if (info) return info.url;
+  const vector = wixVectorUrl(value);
+  if (vector) return vector;
   return /^https?:\/\//i.test(value.trim()) ? value.trim() : null;
 }
 
@@ -452,7 +460,9 @@ export function fromFormValue(field: FormField, v: FormValue | undefined): Conve
       return /^https?:\/\/\S+$/i.test(str) ? { value: str } : fail("Link phải bắt đầu bằng http:// hoặc https://");
     case "image":
       if (!str) return empty();
-      return parseWixImage(str) || /^https:\/\/\S+$/i.test(str) ? { value: str } : fail("Ảnh phải là ảnh Wix hoặc link https.");
+      return parseWixImage(str) || wixVectorUrl(str) || /^https:\/\/\S+$/i.test(str)
+        ? { value: str }
+        : fail("Ảnh phải là ảnh Wix hoặc link https.");
     case "richtext":
       if (!str) return empty();
       return { value: textToHtml(str) };
