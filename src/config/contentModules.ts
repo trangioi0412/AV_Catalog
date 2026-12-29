@@ -199,8 +199,10 @@ export const CONTENT_MODULES: ContentModule[] = [
     icon: Compass,
     source: "cms",
     collectionId: "field",
-    status: "soon",
+    status: "live",
     fields: { title: "title", subtitle: ["decription"], image: "image" },
+    // Filled from the Wix Multilingual "en" translation (wixContent.ts).
+    columns: [{ field: "en", label: "Bản tiếng Anh" }],
     sort: { field: "title", order: "ASC" },
     searchFields: ["title"],
   },

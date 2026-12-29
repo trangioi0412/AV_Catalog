@@ -13,6 +13,8 @@
 import { wixApiFetch, wixDataFetch, WixServerClientError } from "@/lib/wix/server-client";
 import { transformWixImageUrl, wixImageThumbUrl } from "@/lib/utils";
 import { CONTENT_MODULES, type ContentModule, type ContentModuleKey } from "@/config/contentModules";
+import { getContentForm } from "@/config/contentForms";
+import { findCollectionSchema, queryContentsForEntities } from "@/lib/services/wixMultilingual";
 
 export interface ContentRow {
   id: string;
@@ -277,10 +279,33 @@ export async function listContentItems(mod: ContentModule, opts: ListOptions): P
     returnTotalCount: true,
   })) as WixQueryResponse;
 
-  return {
-    rows: (res.dataItems ?? []).map((item) => toRow(mod, item, opts.websiteUrl)),
-    total: res.pagingMetadata?.total ?? 0,
-  };
+  const rows = (res.dataItems ?? []).map((item) => toRow(mod, item, opts.websiteUrl));
+  const notice = await fillTranslationColumn(mod, rows);
+  return { rows, total: res.pagingMetadata?.total ?? 0, notice };
+}
+
+/**
+ * Areas whose form saves an English translation (contentForms `translations`)
+ * show the translated title in the "en" column. Returns a notice when the
+ * translations could not be read; the list itself still shows.
+ */
+async function fillTranslationColumn(mod: ContentModule, rows: ContentRow[]): Promise<string | undefined> {
+  const tr = getContentForm(mod.key)?.translations;
+  if (!tr || !(mod.columns ?? []).some((c) => c.field === "en") || rows.length === 0) return undefined;
+  try {
+    const schema = await findCollectionSchema(mod.collectionId);
+    if (!schema) return "Collection này chưa bật dịch trong Wix Multilingual.";
+    const contents = await queryContentsForEntities(schema.id, rows.map((r) => r.id), tr.locale);
+    for (const row of rows) {
+      const text = contents.get(row.id)?.fields[mod.fields.title]?.textValue?.trim();
+      row.columns.en = text || "Chưa có bản tiếng Anh";
+    }
+    return undefined;
+  } catch (err) {
+    console.error(`[wixContent] translations of ${mod.collectionId} not read:`, (err as Error).message);
+    for (const row of rows) row.columns.en = "";
+    return "Không đọc được bản tiếng Anh từ Wix Multilingual.";
+  }
 }
 
 /** Item count of one area. */

@@ -379,3 +379,93 @@ export async function getRawCmsItem(
     throw err;
   }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ONE ITEM'S TRANSLATION (content editor: /content/[module])
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Translation contents of several entities in one locale, keyed by entityId (at most 100 ids). */
+export async function queryContentsForEntities(
+  schemaId: string,
+  entityIds: string[],
+  locale: string
+): Promise<Map<string, TranslationContent>> {
+  const out = new Map<string, TranslationContent>();
+  const ids = [...new Set(entityIds.filter(Boolean))].slice(0, 100);
+  if (ids.length === 0) return out;
+  const json = (await wixFetch(`${TRANSLATION_CONTENT_API}/contents/query`, {
+    method: "POST",
+    body: JSON.stringify({
+      query: { filter: { schemaId, locale, entityId: { $in: ids } }, cursorPaging: { limit: 100 } },
+    }),
+  })) as { contents?: TranslationContent[] } | null;
+  for (const c of json?.contents ?? []) out.set(c.entityId, c);
+  return out;
+}
+
+function firstBulkError(json: unknown): string | null {
+  const body = json as { results?: RawBulkResult[]; bulkActionMetadata?: { totalFailures?: number } } | null;
+  const failed = (body?.results ?? []).find((r) => !r.itemMetadata?.success);
+  if (failed) return failed.itemMetadata?.error?.description || "Lỗi không rõ.";
+  return (body?.bulkActionMetadata?.totalFailures ?? 0) > 0 ? "Lỗi không rõ." : null;
+}
+
+/**
+ * Writes the given fields of one entity's translation, published (live on
+ * the site at once). A string sets the field; null or "" removes it, so the
+ * site falls back to the primary-language text. Fields not listed are kept.
+ * Creates the translation content when the entity has none yet.
+ */
+export async function upsertEntityTranslation(
+  schemaId: string,
+  entityId: string,
+  locale: string,
+  fields: Record<string, string | null>
+): Promise<void> {
+  const existing = await queryContentForEntity(schemaId, entityId, locale);
+  const set = (value: string) => ({ textValue: value, published: true, updatedBy: "USER" });
+
+  if (!existing) {
+    const created = Object.fromEntries(
+      Object.entries(fields)
+        .filter(([, v]) => typeof v === "string" && v.trim() !== "")
+        .map(([k, v]) => [k, { id: k, ...set(v as string) }])
+    );
+    if (Object.keys(created).length === 0) return;
+    const json = await wixFetch(`${TRANSLATION_CONTENT_API}/bulk/contents/create`, {
+      method: "POST",
+      body: JSON.stringify({ contents: [{ schemaId, entityId, locale, fields: created }], returnEntity: false }),
+    });
+    const err = firstBulkError(json);
+    if (err) throw new WixMultilingualError(`Tạo bản dịch thất bại: ${err}`, 502, "UPSTREAM_ERROR");
+    return;
+  }
+
+  // Update By Key merges: listed fields change, `{}` removes a field, the rest stay.
+  const changed: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    if (typeof v === "string" && v.trim() !== "") changed[k] = { id: k, ...set(v) };
+    else if (existing.fields[k]) changed[k] = {};
+  }
+  if (Object.keys(changed).length === 0) return;
+  const json = await wixFetch(`${TRANSLATION_CONTENT_API}/bulk/contents/update-by-key`, {
+    method: "POST",
+    body: JSON.stringify({ contents: [{ content: { schemaId, entityId, locale, fields: changed } }], returnEntity: false }),
+  });
+  const err = firstBulkError(json);
+  if (err) throw new WixMultilingualError(`Cập nhật bản dịch thất bại: ${err}`, 502, "UPSTREAM_ERROR");
+}
+
+/** Deletes every translation (all locales) of one entity. */
+export async function deleteEntityTranslations(schemaId: string, entityId: string): Promise<void> {
+  const json = (await wixFetch(`${TRANSLATION_CONTENT_API}/contents/query`, {
+    method: "POST",
+    body: JSON.stringify({ query: { filter: { schemaId, entityId }, cursorPaging: { limit: 100 } } }),
+  })) as { contents?: TranslationContent[] } | null;
+  const ids = (json?.contents ?? []).map((c) => c.id).filter(Boolean);
+  if (ids.length === 0) return;
+  await wixFetch(`${TRANSLATION_CONTENT_API}/bulk/contents/delete`, {
+    method: "POST",
+    body: JSON.stringify({ contentIds: ids }),
+  });
+}

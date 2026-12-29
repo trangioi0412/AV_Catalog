@@ -4,7 +4,9 @@
  * Server-only create / read-for-edit / update / delete / publish for the
  * website content areas (contentModules.ts) with the forms in contentForms.ts.
  *
- *   CMS collections  → Wix Data v2 items (no draft state: saving is live)
+ *   CMS collections  → Wix Data v2 items (no draft state: saving is live);
+ *                      form `translations` keys → Wix Multilingual Translation
+ *                      Content (published at once, e.g. the "en" site)
  *   Blog (news)      → Blog v3 draft posts (draft → publish, revert to draft)
  *   Events           → Events v3 (created as draft → publish; cancel; delete)
  *
@@ -21,9 +23,17 @@ import {
   BLOG_VI_KEYS,
   formFields,
   getContentForm,
+  translationKeys,
   type ContentForm,
   type FormField,
 } from "@/config/contentForms";
+import {
+  deleteEntityTranslations,
+  findCollectionSchema,
+  queryContentForEntity,
+  upsertEntityTranslation,
+  WixMultilingualError,
+} from "@/lib/services/wixMultilingual";
 import {
   convertFields,
   emptyFormValue,
@@ -76,6 +86,17 @@ function urlOf(u: unknown): string | null {
 /** Turns Wix permission/validation failures into messages an editor can act on. */
 function explain(err: unknown, mod: ContentModule): never {
   if (err instanceof ContentWriteError) throw err;
+  if (err instanceof WixMultilingualError) {
+    if (err.code === "NOT_CONFIGURED") throw new ContentWriteError("Chưa cấu hình WIX_API_KEY / WIX_SITE_ID trên server.");
+    if (err.status === 403) {
+      throw new ContentWriteError(
+        "API key Wix chưa có quyền Wix Multilingual (Translation Content). Thêm quyền này trong Wix Dashboard → Settings → API Keys rồi thử lại."
+      );
+    }
+    if (err.code === "RATE_LIMITED") throw new ContentWriteError("Wix đang giới hạn tốc độ. Đợi một phút rồi thử lại.");
+    if (err.code === "TIMEOUT" || err.code === "NETWORK_ERROR") throw new ContentWriteError("Không kết nối được Wix. Thử lại sau.");
+    throw new ContentWriteError(`Wix Multilingual từ chối yêu cầu: ${err.message.slice(0, 200)}`);
+  }
   if (err instanceof WixServerClientError) {
     const msg = err.message;
     if (err.code === "NOT_CONFIGURED") throw new ContentWriteError("Chưa cấu hình WIX_API_KEY / WIX_SITE_ID trên server.");
@@ -115,6 +136,53 @@ interface WixDataItemResponse {
   dataItem?: { id?: string; data?: Record<string, unknown> };
 }
 
+// Collections with `form.translations` keep their secondary-language text in
+// Wix Multilingual: the item holds the primary (Vietnamese) fields and the
+// translation keys are read from / written to the Translation Content API.
+
+async function translationSchemaId(mod: ContentModule): Promise<string> {
+  const schema = await findCollectionSchema(mod.collectionId);
+  if (!schema) {
+    throw new ContentWriteError(
+      `Collection ${mod.collectionId} chưa bật dịch trong Wix Multilingual (Wix Dashboard → CMS → collection → Multilingual).`
+    );
+  }
+  return schema.id;
+}
+
+/** Translation form values of one item ("" for each missing field). */
+async function cmsReadTranslation(mod: ContentModule, form: ContentForm, id: string): Promise<Record<string, unknown>> {
+  const tr = form.translations;
+  if (!tr) return {};
+  const content = await queryContentForEntity(await translationSchemaId(mod), id, tr.locale);
+  return Object.fromEntries(Object.entries(tr.keys).map(([key, field]) => [key, content?.fields[field]?.textValue ?? ""]));
+}
+
+/** Writes the given translation keys (converted values; null removes the translation of that field). */
+async function cmsWriteTranslation(mod: ContentModule, form: ContentForm, id: string, data: Record<string, unknown>): Promise<void> {
+  const tr = form.translations;
+  if (!tr) return;
+  const fields: Record<string, string | null> = {};
+  for (const [key, field] of Object.entries(tr.keys)) {
+    if (key in data) fields[field] = typeof data[key] === "string" ? (data[key] as string) : null;
+  }
+  if (Object.keys(fields).length === 0) return;
+  await upsertEntityTranslation(await translationSchemaId(mod), id, tr.locale, fields);
+}
+
+function translationWarning(err: unknown, created: boolean): string {
+  const why =
+    err instanceof WixMultilingualError && err.status === 403
+      ? "API key Wix chưa có quyền Wix Multilingual (Translation Content)."
+      : err instanceof ContentWriteError
+        ? err.message
+        : errorText(err);
+  console.error("[content] translation write failed:", err);
+  return created
+    ? `Đã tạo bản tiếng Việt nhưng chưa ghi được bản tiếng Anh: ${why} Nhập lại phần English rồi bấm Lưu.`
+    : `Đã lưu bản tiếng Việt nhưng chưa ghi được bản tiếng Anh: ${why} Bấm Lưu để thử lại.`;
+}
+
 async function cmsGet(mod: ContentModule, form: ContentForm, id: string, websiteUrl: string): Promise<EditableItem> {
   const res = (await wixDataFetch(
     `items/${encodeURIComponent(id)}?dataCollectionId=${encodeURIComponent(mod.collectionId)}`,
@@ -122,46 +190,84 @@ async function cmsGet(mod: ContentModule, form: ContentForm, id: string, website
     "GET"
   )) as WixDataItemResponse;
   const data = res.dataItem?.data ?? {};
+  const translated = await cmsReadTranslation(mod, form, id);
   const path = mod.fields.url ? data[mod.fields.url] : null;
   return {
     id,
-    title: String(data[mod.fields.title] ?? ""),
-    values: valuesFrom(formFields(form), (k) => data[k]),
+    title: String(data[mod.fields.title] ?? "").trim(),
+    values: valuesFrom(formFields(form), (k) => (k in translated ? translated[k] : data[k])),
     status: null,
     lockedFields: [],
     url: typeof path === "string" && path ? `${websiteUrl}${path.startsWith("/") ? "" : "/"}${path}` : null,
   };
 }
 
-async function cmsCreate(mod: ContentModule, form: ContentForm, values: FormValues): Promise<string> {
-  const data = validate(form, values, allKeys(form));
+/** Form keys stored on the item itself (every key but the translation keys). */
+function itemKeys(form: ContentForm, keys: readonly string[]): string[] {
+  const tr = translationKeys(form);
+  return keys.filter((k) => !tr.has(k));
+}
+
+async function cmsCreate(mod: ContentModule, form: ContentForm, values: FormValues): Promise<{ id: string; warning?: string }> {
+  // Validate both parts before the first write.
+  const data = validate(form, values, itemKeys(form, allKeys(form)));
+  const translated = validate(form, values, [...translationKeys(form)]);
   // Empty optional fields are left out of a new item rather than stored as null.
   for (const k of Object.keys(data)) if (data[k] === null) delete data[k];
   const res = (await wixDataFetch("items", { dataCollectionId: mod.collectionId, dataItem: { data } })) as WixDataItemResponse;
   const id = res.dataItem?.id ?? (res.dataItem?.data?._id as string | undefined);
   if (!id) throw new ContentWriteError("Wix không trả về ID của mục vừa tạo.");
-  return id;
+  try {
+    await cmsWriteTranslation(mod, form, id, translated);
+  } catch (err) {
+    return { id, warning: translationWarning(err, true) };
+  }
+  return { id };
 }
 
-async function cmsUpdate(mod: ContentModule, form: ContentForm, id: string, values: FormValues, dirty: string[]): Promise<void> {
-  const data = validate(form, values, dirty);
+async function cmsUpdate(
+  mod: ContentModule,
+  form: ContentForm,
+  id: string,
+  values: FormValues,
+  dirty: string[]
+): Promise<string | undefined> {
+  const tr = translationKeys(form);
+  const data = validate(form, values, itemKeys(form, dirty));
+  const translated = validate(form, values, dirty.filter((k) => tr.has(k)));
   const fieldModifications = Object.entries(data).map(([fieldPath, value]) =>
     value === null ? { fieldPath, action: "REMOVE_FIELD" } : { fieldPath, action: "SET_FIELD", setFieldOptions: { value } }
   );
-  if (fieldModifications.length === 0) return;
-  await wixDataFetch(
-    `items/${encodeURIComponent(id)}`,
-    { dataCollectionId: mod.collectionId, patch: { dataItemId: id, fieldModifications } },
-    "PATCH"
-  );
+  if (fieldModifications.length > 0) {
+    await wixDataFetch(
+      `items/${encodeURIComponent(id)}`,
+      { dataCollectionId: mod.collectionId, patch: { dataItemId: id, fieldModifications } },
+      "PATCH"
+    );
+  }
+  try {
+    await cmsWriteTranslation(mod, form, id, translated);
+  } catch (err) {
+    // Nothing else was saved: report it as a plain error, not a partial save.
+    if (fieldModifications.length === 0) throw err;
+    return translationWarning(err, false);
+  }
+  return undefined;
 }
 
-async function cmsDelete(mod: ContentModule, id: string): Promise<void> {
+async function cmsDelete(mod: ContentModule, form: ContentForm, id: string): Promise<void> {
   await wixDataFetch(
     `items/${encodeURIComponent(id)}?dataCollectionId=${encodeURIComponent(mod.collectionId)}`,
     undefined,
     "DELETE"
   );
+  if (!form.translations) return;
+  // The item is gone either way; a leftover translation is only clutter in the Translation Manager.
+  try {
+    await deleteEntityTranslations(await translationSchemaId(mod), id);
+  } catch (err) {
+    console.error(`[content] translations of ${mod.collectionId}/${id} not deleted:`, err);
+  }
 }
 
 // ─── Blog (draft posts) ────────────────────────────────────────────────────
@@ -563,11 +669,11 @@ export async function saveItem(
     if (!id) {
       if (mod.source === "blog") return await blogCreate(form, values, publish);
       if (mod.source === "events") return { id: await eventCreate(form, values, publish) };
-      return { id: await cmsCreate(mod, form, values) };
+      return await cmsCreate(mod, form, values);
     }
     if (mod.source === "blog") await blogUpdate(form, id, values, keys, publish);
     else if (mod.source === "events") await eventUpdate(form, id, values, keys, publish);
-    else await cmsUpdate(mod, form, id, values, keys);
+    else return { id, warning: await cmsUpdate(mod, form, id, values, keys) };
     return { id };
   } catch (err) {
     explain(err, mod);
@@ -580,7 +686,7 @@ export async function deleteItem(mod: ContentModule, id: string): Promise<void> 
   try {
     if (mod.source === "blog") await blogDelete(id);
     else if (mod.source === "events") await wixApiFetch(`events/v3/events/${encodeURIComponent(id)}`, "DELETE");
-    else await cmsDelete(mod, id);
+    else await cmsDelete(mod, form, id);
   } catch (err) {
     explain(err, mod);
   }
