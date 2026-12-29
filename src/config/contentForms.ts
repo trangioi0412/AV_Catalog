@@ -13,7 +13,7 @@
  * their own keys, which wixContentWrite.ts maps onto the Blog / Events APIs.
  */
 
-import type { ContentModuleKey } from "./contentModules";
+import { SERVICE_REF, SERVICE_SECTIONS, type ContentModuleKey, type ContentReference } from "./contentModules";
 
 export type FormFieldType =
   /** Single-line text. */
@@ -29,6 +29,11 @@ export type FormFieldType =
   | "url"
   /** Reference to an item of the brand collection (stores the brand _id). */
   | "brand"
+  /**
+   * Dropdown: fixed `options`, or the items of `reference` (stores the
+   * referenced item's _id). A value not in the list is kept and shown as is.
+   */
+  | "select"
   /** Array of { label, value } (technicalSpecifications / specEN). */
   | "specs"
   /** Array of { question, answer }. */
@@ -55,6 +60,12 @@ export interface FormField {
   wide?: boolean;
   /** Boolean fields: initial state of a new item. */
   defaultOn?: boolean;
+  /** "select": fixed choices. */
+  options?: string[];
+  /** "select": choices are the items of this collection. */
+  reference?: ContentReference;
+  /** "select": label of the empty choice; omitted on a required field. */
+  noneLabel?: string;
 }
 
 export interface FormSection {
@@ -106,6 +117,33 @@ const LINH_VUC_TEXT_FIELDS = ["title", "moTa", ...LINH_VUC_BOXES.flatMap((n) => 
 const LINH_VUC_EN: Record<string, string> = Object.fromEntries(LINH_VUC_TEXT_FIELDS.map((f) => [`${f}En`, f]));
 /** "Dịch từ tiếng Việt": English form key → Vietnamese form key (same names as the fields). */
 const LINH_VUC_EN_FROM: Record<string, string> = LINH_VUC_EN;
+
+/** dich_vu: translated text fields, in form order (Vietnamese key, labels, editor, max length). */
+const SERVICE_TEXT: { key: string; vi: string; en: string; type: "text" | "textarea"; max: number; help?: string }[] = [
+  { key: "title", vi: "Tên dịch vụ", en: "Service name", type: "text", max: 200 },
+  { key: "tenTiengAnh", vi: "Dòng nhỏ trên tiêu đề", en: "Small line above the title", type: "text", max: 200 },
+  { key: "nhom", vi: "Nhóm dịch vụ", en: "Service group", type: "text", max: 200 },
+  { key: "tieuDeChinh", vi: "Tiêu đề chính (banner)", en: "Main heading (banner)", type: "text", max: 300 },
+  { key: "moTa", vi: "Mô tả (banner)", en: "Description (banner)", type: "textarea", max: 1000 },
+  { key: "moTaNgan", vi: "Mô tả ngắn (thẻ)", en: "Short description (card)", type: "textarea", max: 500 },
+  { key: "tongQuan", vi: "Tổng quan", en: "Overview", type: "textarea", max: 3000 },
+  { key: "nutTuVan", vi: "Chữ nút tư vấn", en: "Consult button text", type: "text", max: 200 },
+  { key: "goiNhan", vi: "Gói – Nhãn", en: "Packages – Label", type: "text", max: 200 },
+  { key: "goiTieuDe", vi: "Gói – Tiêu đề", en: "Packages – Title", type: "text", max: 300 },
+  { key: "goiGioiThieu", vi: "Gói – Giới thiệu", en: "Packages – Intro", type: "textarea", max: 1000 },
+  { key: "baoGia", vi: "Báo giá", en: "Pricing note", type: "textarea", max: 1000 },
+  { key: "metaTitle", vi: "Meta title (SEO)", en: "Meta title (SEO)", type: "text", max: 70, help: "Nên dưới 60 ký tự." },
+  {
+    key: "metaDescription",
+    vi: "Meta description (SEO)",
+    en: "Meta description (SEO)",
+    type: "textarea",
+    max: 320,
+    help: "Nên 120–160 ký tự.",
+  },
+];
+/** dich_vu: English form key → collection field (title → titleEn …); also the "Dịch từ tiếng Việt" map. */
+const SERVICE_EN: Record<string, string> = Object.fromEntries(SERVICE_TEXT.map((f) => [`${f.key}En`, f.key]));
 
 const CMS_LIVE_NOTE = "Collection này không có chế độ nháp: lưu xong là nội dung hiện ngay trên website.";
 const CMS_CAPS: ContentCapabilities = { create: true, update: true, delete: true, publish: false };
@@ -250,6 +288,103 @@ export const CONTENT_FORMS: Partial<Record<ContentModuleKey, ContentForm>> = {
             { key: `tieuDe${n}En`, label: `Box ${n} – Title`, type: "text" as const, maxLength: 300, wide: true },
             { key: `noiDung${n}En`, label: `Box ${n} – Content`, type: "textarea" as const, maxLength: 3000, wide: true },
           ]),
+        ],
+      },
+    ],
+  },
+
+  services: {
+    capabilities: CMS_CAPS,
+    note:
+      "Lưu xong là nội dung hiện ngay trên website. Phần English ghi vào Wix Multilingual (trang /en); để trống thì trang tiếng Anh hiện nội dung tiếng Việt. Quy trình, gói, FAQ… sửa ở mục Nội dung dịch vụ.",
+    translations: { locale: "en", keys: SERVICE_EN },
+    sections: [
+      {
+        title: "Chung",
+        fields: [
+          {
+            key: "slug",
+            label: "Slug (đường dẫn)",
+            type: "text",
+            required: true,
+            maxLength: 120,
+            placeholder: "tu-van-thiet-ke-he-thong-av",
+            help: "Trang dịch vụ nằm ở /dich-vu/<slug>. Đổi slug là đổi link trang: link cũ sẽ không còn mở được.",
+          },
+          { key: "thuTu", label: "Thứ tự hiển thị", type: "number", help: "Số nhỏ hiện trước." },
+          { key: "anhThe", label: "Ảnh thẻ (trang chính)", type: "image" },
+          { key: "anhBanner", label: "Ảnh banner", type: "image" },
+          { key: "anhNangLuc", label: "Ảnh dự án / năng lực", type: "image", help: "Các ảnh dùng cho cả tiếng Việt và tiếng Anh." },
+        ],
+      },
+      {
+        title: "Tiếng Việt",
+        pair: true,
+        fields: SERVICE_TEXT.map((f) => ({
+          key: f.key,
+          label: f.vi,
+          type: f.type,
+          maxLength: f.max,
+          wide: true,
+          ...(f.key === "title" ? { required: true } : {}),
+          ...(f.help ? { help: f.help } : {}),
+        })),
+      },
+      {
+        title: "English",
+        pair: true,
+        translateFrom: SERVICE_EN,
+        fields: SERVICE_TEXT.map((f) => ({ key: `${f.key}En`, label: f.en, type: f.type, maxLength: f.max, wide: true })),
+      },
+    ],
+  },
+
+  serviceContent: {
+    capabilities: CMS_CAPS,
+    note:
+      "Mỗi mục là một dòng nội dung trên trang dịch vụ (một bước quy trình, một gói, một câu FAQ…). Lưu xong là hiện ngay trên website; phần English ghi vào Wix Multilingual (trang /en), để trống thì trang tiếng Anh hiện nội dung tiếng Việt.",
+    translations: { locale: "en", keys: { tieuDeEn: "tieuDe", noiDungEn: "noiDung", nhanEn: "nhan" } },
+    sections: [
+      {
+        title: "Vị trí trên website",
+        fields: [
+          {
+            key: "dichVu",
+            label: "Dịch vụ",
+            type: "select",
+            reference: SERVICE_REF,
+            noneLabel: "(Trang chính dịch vụ)",
+            help: "Để trống cho nội dung của trang chính /dich-vu.",
+          },
+          { key: "phan", label: "Phần", type: "select", options: SERVICE_SECTIONS, required: true },
+          { key: "thuTu", label: "Thứ tự trong phần", type: "number", help: "Số nhỏ hiện trước." },
+        ],
+      },
+      {
+        title: "Tiếng Việt",
+        pair: true,
+        fields: [
+          { key: "tieuDe", label: "Tiêu đề", type: "text", required: true, maxLength: 300, wide: true },
+          { key: "noiDung", label: "Nội dung", type: "textarea", maxLength: 3000, wide: true },
+          {
+            key: "nhan",
+            label: "Nhãn nhỏ",
+            type: "text",
+            maxLength: 100,
+            wide: true,
+            placeholder: "VD: BƯỚC 01, 10–20 người",
+            help: "Dòng nhỏ trên tiêu đề (bước / số người), nếu phần đó có.",
+          },
+        ],
+      },
+      {
+        title: "English",
+        pair: true,
+        translateFrom: { tieuDeEn: "tieuDe", noiDungEn: "noiDung", nhanEn: "nhan" },
+        fields: [
+          { key: "tieuDeEn", label: "Title", type: "text", maxLength: 300, wide: true },
+          { key: "noiDungEn", label: "Content", type: "textarea", maxLength: 3000, wide: true },
+          { key: "nhanEn", label: "Label", type: "text", maxLength: 100, wide: true, placeholder: "E.g. STEP 01, 10–20 people" },
         ],
       },
     ],

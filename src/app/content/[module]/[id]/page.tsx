@@ -1,13 +1,14 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
-import { AlertTriangle, ChevronLeft } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, ListChecks } from "lucide-react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { ContentEditor } from "@/components/content/ContentEditor";
 import { hasRole, requireUser } from "@/lib/auth/guard";
 import { contentModuleHref, getContentModule, WEBSITE_URL } from "@/config/contentModules";
-import { formFields, getContentForm } from "@/config/contentForms";
+import { formFields, getContentForm, type FormField } from "@/config/contentForms";
+import { listReferenceOptions, type ReferenceOption } from "@/lib/services/wixContent";
 import {
   ContentWriteError,
   getEditableItem,
@@ -20,6 +21,25 @@ export const dynamic = "force-dynamic";
 
 /** Path segment that opens the create form. */
 const NEW_ID = "new";
+
+/** Choices of every "select" field: its fixed options, or the items of its referenced collection. */
+async function loadSelectOptions(fields: FormField[]): Promise<Record<string, ReferenceOption[]>> {
+  const entries = await Promise.all(
+    fields
+      .filter((f) => f.type === "select")
+      .map(async (f): Promise<[string, ReferenceOption[]]> => {
+        if (f.options) return [f.key, f.options.map((o) => ({ id: o, label: o }))];
+        if (!f.reference) return [f.key, []];
+        try {
+          return [f.key, await listReferenceOptions(f.reference)];
+        } catch (err) {
+          console.error(`[content] options of ${f.key} failed:`, (err as Error).message);
+          return [f.key, []];
+        }
+      })
+  );
+  return Object.fromEntries(entries);
+}
 
 export async function generateMetadata(props: PageProps<"/content/[module]/[id]">): Promise<Metadata> {
   const { module, id } = await props.params;
@@ -54,12 +74,28 @@ export default async function ContentItemPage(props: PageProps<"/content/[module
   }
 
   const needsBrands = formFields(form).some((f) => f.type === "brand");
-  const brandOptions = needsBrands
-    ? await listBrandOptions().catch((err: Error) => {
-        console.error("[content] brand options failed:", err.message);
-        return [];
-      })
-    : [];
+  const [brandOptions, selectOptions] = await Promise.all([
+    needsBrands
+      ? listBrandOptions().catch((err: Error) => {
+          console.error("[content] brand options failed:", err.message);
+          return [];
+        })
+      : Promise.resolve([]),
+    loadSelectOptions(formFields(form)),
+  ]);
+
+  // "Thêm" from a filtered list (?dichVu=…&phan=…) starts the new item in that place.
+  let initialValues = item?.values ?? null;
+  if (isNew) {
+    const sp = await props.searchParams;
+    initialValues = newItemValues(mod);
+    for (const f of formFields(form)) {
+      if (f.type !== "select") continue;
+      const raw = sp[f.key];
+      const value = Array.isArray(raw) ? raw[0] : raw;
+      if (value && selectOptions[f.key]?.some((o) => o.id === value)) initialValues[f.key] = value;
+    }
+  }
 
   const Icon = mod.icon;
   const listHref = contentModuleHref(mod.key);
@@ -78,6 +114,17 @@ export default async function ContentItemPage(props: PageProps<"/content/[module
       </div>
       <PageHeader title={heading} description={isNew ? mod.description : undefined} icon={<Icon className="size-5" />} />
 
+      {mod.children && item && (
+        <Link
+          href={`${contentModuleHref(mod.children.module)}?f_${mod.children.field}=${encodeURIComponent(item.id)}`}
+          className="inline-flex min-h-10 w-fit items-center gap-2 rounded-lg border border-border bg-card px-3 text-sm font-medium transition-colors duration-150 hover:border-primary/40 hover:bg-primary/5 hover:text-primary"
+        >
+          <ListChecks className="size-4" aria-hidden="true" />
+          {mod.children.label}
+          <ChevronRight className="size-4" aria-hidden="true" />
+        </Link>
+      )}
+
       {loadError ? (
         <div role="alert" className="flex items-start gap-3 rounded-xl border border-destructive/30 bg-card p-6 text-sm">
           <AlertTriangle className="mt-0.5 size-5 shrink-0 text-destructive" aria-hidden="true" />
@@ -95,12 +142,13 @@ export default async function ContentItemPage(props: PageProps<"/content/[module
           form={form}
           itemId={item?.id ?? null}
           title={item?.title ?? ""}
-          initialValues={item?.values ?? newItemValues(mod)}
+          initialValues={initialValues ?? newItemValues(mod)}
           status={item?.status ?? null}
           pendingChanges={item?.hasUnpublishedChanges}
           lockedFields={item?.lockedFields ?? []}
           url={item?.url ?? null}
           brandOptions={brandOptions}
+          selectOptions={selectOptions}
           canEdit={canEdit && form.capabilities.update}
           canDelete={canDelete}
         />

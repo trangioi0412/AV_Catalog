@@ -33,6 +33,8 @@ import {
   Database,
   HardDrive,
   MessagesSquare,
+  Handshake,
+  ListChecks,
   type LucideIcon,
 } from "lucide-react";
 
@@ -42,16 +44,43 @@ export type ContentModuleKey =
   | "news"
   | "solutions"
   | "fields"
+  | "services"
+  | "serviceContent"
   | "projects"
   | "events";
 
 /** Where the data comes from on Wix: a CMS collection, the Blog app or the Events app. */
 export type ContentSource = "cms" | "blog" | "events";
 
+/** A REFERENCE field's target: the collection and the field shown as its name. */
+export interface ContentReference {
+  collectionId: string;
+  labelField: string;
+  /** Order of the options in pickers (default: labelField). */
+  sortField?: string;
+}
+
 export interface ContentColumn {
   /** Field key in the Wix collection. */
   field: string;
   label: string;
+  /** REFERENCE field: show the referenced item's name instead of its ID. */
+  ref?: ContentReference;
+}
+
+/** Value of a list filter that matches items whose field is empty. */
+export const FILTER_NONE = "__none";
+
+/** Dropdown filter above the list (URL param `f_<field>`). */
+export interface ContentFilter {
+  field: string;
+  label: string;
+  /** Fixed values to pick from… */
+  options?: string[];
+  /** …or the items of a referenced collection. */
+  ref?: ContentReference;
+  /** Label of the FILTER_NONE option (items without a value); omitted: no such option. */
+  noneLabel?: string;
 }
 
 export interface ContentTool {
@@ -89,13 +118,45 @@ export interface ContentModule {
   /** Extra columns in the list table (hidden on small screens). */
   columns?: ContentColumn[];
   sort: { field: string; order: "ASC" | "DESC" };
+  /** Tie-breakers after `sort`. */
+  thenSort?: { field: string; order: "ASC" | "DESC" }[];
+  /** Dropdown filters above the list (CMS collections only). */
+  filters?: ContentFilter[];
   /** Fields the search box matches with $contains (first is the title). */
   searchFields: string[];
   /** Public listing page on the website. */
   sitePath?: string;
   /** Tools of this app that work on this area. */
   tools?: ContentTool[];
+  /**
+   * Rows of another area that belong to an item of this one (that area's
+   * `field` references this one). The item's edit page links to them, filtered.
+   */
+  children?: { module: ContentModuleKey; field: string; label: string };
+  /**
+   * Sub-area of another area: no sidebar group or overview card of its own;
+   * it is reached from the parent (its tools / item pages) and links back.
+   */
+  parent?: ContentModuleKey;
 }
+
+/** dich_vu_noi_dung → dich_vu: the service a content row belongs to. */
+export const SERVICE_REF: ContentReference = { collectionId: "dich_vu", labelField: "title", sortField: "thuTu" };
+
+/** dich_vu_noi_dung `phan`: the sections of a service page (and of the main /dich-vu page). */
+export const SERVICE_SECTIONS = [
+  "Phù hợp cho",
+  "Sức chứa",
+  "Phạm vi dịch vụ",
+  "Gói dịch vụ",
+  "Quy trình",
+  "Kết quả bàn giao",
+  "Giá trị mang lại",
+  "Lưu ý",
+  "FAQ",
+  "Trang chính - Lý do chọn",
+  "Trang chính - Quy trình",
+];
 
 /** Public website the CMS feeds. */
 export const WEBSITE_URL = process.env.NEXT_PUBLIC_WEBSITE_URL || "https://www.avs-tek.vn";
@@ -208,6 +269,62 @@ export const CONTENT_MODULES: ContentModule[] = [
     ],
     sort: { field: "thuTu", order: "ASC" },
     searchFields: ["title", "moTa"],
+  },
+  {
+    key: "services",
+    label: "Dịch vụ",
+    description: "Các dịch vụ trên website: banner, tổng quan, gói, báo giá, SEO (collection dich_vu).",
+    icon: Handshake,
+    source: "cms",
+    collectionId: "dich_vu",
+    status: "live",
+    fields: {
+      title: "title",
+      subtitle: ["moTaNgan", "tenTiengAnh"],
+      image: "anhThe",
+      url: "link-dich-vu-title-2",
+    },
+    columns: [
+      { field: "nhom", label: "Nhóm" },
+      { field: "thuTu", label: "Thứ tự" },
+      // Filled from the Wix Multilingual "en" translation (wixContent.ts).
+      { field: "en", label: "Bản tiếng Anh" },
+    ],
+    sort: { field: "thuTu", order: "ASC" },
+    searchFields: ["title", "moTaNgan"],
+    sitePath: "/dich-vu",
+    tools: [{ href: "/content/serviceContent", label: "Nội dung", icon: ListChecks }],
+    children: { module: "serviceContent", field: "dichVu", label: "Nội dung của dịch vụ này" },
+  },
+  {
+    key: "serviceContent",
+    label: "Nội dung",
+    parent: "services",
+    description:
+      "Từng dòng nội dung trên trang dịch vụ: phạm vi, gói, quy trình, FAQ… (collection dich_vu_noi_dung).",
+    icon: ListChecks,
+    source: "cms",
+    collectionId: "dich_vu_noi_dung",
+    status: "live",
+    fields: { title: "tieuDe", subtitle: ["noiDung", "nhan"] },
+    columns: [
+      { field: "dichVu", label: "Dịch vụ", ref: SERVICE_REF },
+      { field: "phan", label: "Phần" },
+      { field: "thuTu", label: "Thứ tự" },
+      // Filled from the Wix Multilingual "en" translation (wixContent.ts).
+      { field: "en", label: "Bản tiếng Anh" },
+    ],
+    filters: [
+      { field: "dichVu", label: "Dịch vụ", ref: SERVICE_REF, noneLabel: "Trang chính dịch vụ" },
+      { field: "phan", label: "Phần", options: SERVICE_SECTIONS },
+    ],
+    sort: { field: "dichVu", order: "ASC" },
+    thenSort: [
+      { field: "phan", order: "ASC" },
+      { field: "thuTu", order: "ASC" },
+    ],
+    searchFields: ["tieuDe", "noiDung"],
+    sitePath: "/dich-vu",
   },
   {
     key: "projects",

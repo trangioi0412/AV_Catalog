@@ -8,9 +8,15 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { hasRole, requireUser } from "@/lib/auth/guard";
-import { getContentModule, contentModuleHref, WEBSITE_URL, type ContentModule } from "@/config/contentModules";
+import { getContentModule, contentModuleHref, FILTER_NONE, WEBSITE_URL, type ContentModule } from "@/config/contentModules";
 import { getContentForm } from "@/config/contentForms";
-import { listContentItems, wixDashboardUrl, type ContentPage, type ContentRow } from "@/lib/services/wixContent";
+import {
+  listContentItems,
+  listReferenceOptions,
+  wixDashboardUrl,
+  type ContentPage,
+  type ContentRow,
+} from "@/lib/services/wixContent";
 import { ItemActions } from "@/components/content/ItemActions";
 import { cn } from "@/lib/utils";
 
@@ -88,9 +94,13 @@ function Thumb({ row }: { row: ContentRow }) {
   );
 }
 
-function pageHref(mod: ContentModule, page: number, q: string): string {
+/** URL param of a list filter. */
+const filterParam = (field: string) => `f_${field}`;
+
+function pageHref(mod: ContentModule, page: number, q: string, filters: Record<string, string> = {}): string {
   const sp = new URLSearchParams();
   if (q) sp.set("q", q);
+  for (const [field, value] of Object.entries(filters)) sp.set(filterParam(field), value);
   if (page > 1) sp.set("page", String(page));
   const qs = sp.toString();
   return `${contentModuleHref(mod.key)}${qs ? `?${qs}` : ""}`;
@@ -142,13 +152,39 @@ export default async function ContentModulePage(props: PageProps<"/content/[modu
   const q = firstParam(sp.q).trim().slice(0, 100);
   const page = Math.max(1, Number.parseInt(firstParam(sp.page), 10) || 1);
   const dashboardUrl = wixDashboardUrl(mod);
+  const parent = mod.parent ? getContentModule(mod.parent) : undefined;
   const Icon = mod.icon;
+
+  // Dropdown filters: options, and the active values (only values the dropdown offers).
+  const filterDefs = mod.status === "live" ? (mod.filters ?? []) : [];
+  const filterOptions = await Promise.all(
+    filterDefs.map(async (f): Promise<{ id: string; label: string }[]> => {
+      const opts = f.options
+        ? f.options.map((o) => ({ id: o, label: o }))
+        : f.ref
+          ? await listReferenceOptions(f.ref).catch((err: Error) => {
+              console.error(`[content/${mod.key}] filter ${f.field} options failed:`, err.message);
+              return [];
+            })
+          : [];
+      return f.noneLabel ? [{ id: FILTER_NONE, label: f.noneLabel }, ...opts] : opts;
+    })
+  );
+  const filters: Record<string, string> = {};
+  filterDefs.forEach((f, i) => {
+    const value = firstParam(sp[filterParam(f.field)]);
+    if (value && filterOptions[i].some((o) => o.id === value)) filters[f.field] = value;
+  });
+  const filtered = !!q || Object.keys(filters).length > 0;
+  // "Thêm" from a filtered list starts the new item in the filtered place.
+  const newParams = new URLSearchParams(Object.entries(filters).filter(([, v]) => v !== FILTER_NONE));
+  const newHref = `${contentModuleHref(mod.key)}/new${newParams.size > 0 ? `?${newParams}` : ""}`;
 
   let data: ContentPage | null = null;
   let loadError = false;
   if (mod.status === "live") {
     try {
-      data = await listContentItems(mod, { search: q, page, pageSize: PAGE_SIZE, websiteUrl: WEBSITE_URL });
+      data = await listContentItems(mod, { search: q, filters, page, pageSize: PAGE_SIZE, websiteUrl: WEBSITE_URL });
     } catch (err) {
       console.error(`[content/${mod.key}] list failed:`, (err as Error).message);
       loadError = true;
@@ -161,6 +197,17 @@ export default async function ContentModulePage(props: PageProps<"/content/[modu
 
   return (
     <DashboardLayout>
+      {parent && (
+        <div>
+          <Link
+            href={contentModuleHref(parent.key)}
+            className="inline-flex min-h-9 items-center gap-1 rounded-md text-sm font-medium text-muted-foreground transition-colors duration-150 hover:text-primary"
+          >
+            <ChevronLeft className="size-4" aria-hidden="true" />
+            {parent.label}
+          </Link>
+        </div>
+      )}
       <PageHeader
         title={mod.label}
         description={mod.description}
@@ -185,7 +232,7 @@ export default async function ContentModulePage(props: PageProps<"/content/[modu
             )}
             {canCreate && (
               <Button asChild>
-                <Link href={`${contentModuleHref(mod.key)}/new`}>
+                <Link href={newHref}>
                   <Plus className="size-4" aria-hidden="true" />
                   Thêm {mod.label.toLowerCase()}
                 </Link>
@@ -223,11 +270,36 @@ export default async function ContentModulePage(props: PageProps<"/content/[modu
         <section aria-label={`Danh sách ${mod.label}`} className="overflow-hidden rounded-xl border border-border bg-card">
           {/* Toolbar */}
           <div className="flex flex-col gap-3 border-b border-border p-4 sm:flex-row sm:items-center sm:justify-between">
-            <form action={contentModuleHref(mod.key)} method="get" role="search" className="flex w-full gap-2 sm:max-w-md">
+            <form
+              action={contentModuleHref(mod.key)}
+              method="get"
+              role="search"
+              className={cn("flex w-full flex-wrap gap-2", filterDefs.length > 0 ? "lg:max-w-4xl" : "sm:max-w-md")}
+            >
+              {filterDefs.map((f, i) => (
+                <div key={f.field} className="min-w-[180px] flex-1 sm:flex-none">
+                  <label htmlFor={`filter-${f.field}`} className="sr-only">
+                    {f.label}
+                  </label>
+                  <select
+                    id={`filter-${f.field}`}
+                    name={filterParam(f.field)}
+                    defaultValue={filters[f.field] ?? ""}
+                    className="h-10 w-full cursor-pointer rounded-md border border-input bg-background px-3 text-sm shadow-xs focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none sm:w-56"
+                  >
+                    <option value="">Tất cả {f.label.toLowerCase()}</option>
+                    {filterOptions[i].map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
               <label htmlFor="content-search" className="sr-only">
                 Tìm {mod.label.toLowerCase()}
               </label>
-              <div className="relative flex-1">
+              <div className="relative min-w-[200px] flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
                 <Input id="content-search" name="q" defaultValue={q} placeholder="Tìm theo tên…" className="h-10 pl-9" />
               </div>
@@ -237,9 +309,10 @@ export default async function ContentModulePage(props: PageProps<"/content/[modu
             </form>
             {data && (
               <p className="text-sm text-muted-foreground" aria-live="polite">
-                {q ? (
+                {filtered ? (
                   <>
-                    <span className="font-semibold text-foreground">{data.total.toLocaleString("vi-VN")}</span> kết quả cho “{q}” ·{" "}
+                    <span className="font-semibold text-foreground">{data.total.toLocaleString("vi-VN")}</span> kết quả
+                    {q ? ` cho “${q}”` : ""} ·{" "}
                     <Link href={contentModuleHref(mod.key)} className="text-primary underline-offset-4 hover:underline">
                       Xoá lọc
                     </Link>
@@ -272,7 +345,7 @@ export default async function ContentModulePage(props: PageProps<"/content/[modu
 
           {data && data.rows.length === 0 && (
             <div className="px-6 py-14 text-center text-sm text-muted-foreground">
-              {q ? "Không có mục nào khớp từ khoá." : "Chưa có dữ liệu."}
+              {filtered ? "Không có mục nào khớp bộ lọc." : "Chưa có dữ liệu."}
             </div>
           )}
 
@@ -369,11 +442,11 @@ export default async function ContentModulePage(props: PageProps<"/content/[modu
                 Trang <span className="font-semibold text-foreground">{page}</span> / {totalPages}
               </span>
               <div className="flex gap-2">
-                <PagerButton href={page > 1 ? pageHref(mod, page - 1, q) : null} rel="prev">
+                <PagerButton href={page > 1 ? pageHref(mod, page - 1, q, filters) : null} rel="prev">
                   <ChevronLeft className="size-4" aria-hidden="true" />
                   Trước
                 </PagerButton>
-                <PagerButton href={page < totalPages ? pageHref(mod, page + 1, q) : null} rel="next">
+                <PagerButton href={page < totalPages ? pageHref(mod, page + 1, q, filters) : null} rel="next">
                   Sau
                   <ChevronRight className="size-4" aria-hidden="true" />
                 </PagerButton>

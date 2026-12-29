@@ -194,7 +194,7 @@ export default async function OverviewDashboardPage() {
       <section aria-labelledby="modules-heading">
         <SectionTitle id="modules-heading">Nội dung website</SectionTitle>
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
-          {CONTENT_MODULES.map((m) => {
+          {CONTENT_MODULES.filter((m) => !m.parent).map((m) => {
             const count = counts[m.key];
             const soon = m.status === "soon";
             return (

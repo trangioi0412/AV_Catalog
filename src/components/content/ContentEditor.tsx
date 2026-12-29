@@ -48,6 +48,8 @@ export interface ContentEditorProps {
   lockedFields: string[];
   url: string | null;
   brandOptions: { id: string; label: string }[];
+  /** Choices of each "select" field, by field key (value → label). */
+  selectOptions?: Record<string, { id: string; label: string }[]>;
   canEdit: boolean;
   canDelete: boolean;
 }
@@ -380,6 +382,7 @@ function helpText(field: FormField, locked: boolean, error: string | undefined):
 
 export function ContentEditor(props: ContentEditorProps) {
   const { moduleKey, moduleLabel, source, form, itemId, lockedFields, brandOptions, canEdit } = props;
+  const selectOptions = props.selectOptions ?? {};
   const router = useRouter();
   const listHref = `/content/${moduleKey}`;
   const isNew = itemId === null;
@@ -648,6 +651,32 @@ export function ContentEditor(props: ContentEditorProps) {
                       {brandOptions.map((b) => (
                         <SelectItem key={b.id} value={b.id}>
                           {b.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                );
+              } else if (field.type === "select") {
+                const choices = selectOptions[field.key] ?? [];
+                const allowNone = !field.required;
+                const current = typeof v === "string" && v ? v : allowNone ? NO_BRAND : "";
+                const known = current === "" || current === NO_BRAND || choices.some((c) => c.id === current);
+                control = (
+                  <Select value={current} disabled={disabled} onValueChange={(x) => update(field.key, x === NO_BRAND ? "" : x)}>
+                    <SelectTrigger
+                      id={fieldId(field.key)}
+                      className="h-10 w-full"
+                      aria-describedby={helpId}
+                      aria-invalid={!!error || undefined}
+                    >
+                      <SelectValue placeholder={`Chọn ${field.label.toLowerCase()}`} />
+                    </SelectTrigger>
+                    <SelectContent className="max-h-72">
+                      {allowNone && <SelectItem value={NO_BRAND}>{field.noneLabel ?? "(Không chọn)"}</SelectItem>}
+                      {!known && <SelectItem value={current}>{current}</SelectItem>}
+                      {choices.map((c) => (
+                        <SelectItem key={c.id} value={c.id}>
+                          {c.label}
                         </SelectItem>
                       ))}
                     </SelectContent>

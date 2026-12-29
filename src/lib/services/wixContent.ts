@@ -12,7 +12,13 @@
 
 import { wixApiFetch, wixDataFetch, WixServerClientError } from "@/lib/wix/server-client";
 import { transformWixImageUrl, wixImageThumbUrl } from "@/lib/utils";
-import { CONTENT_MODULES, type ContentModule, type ContentModuleKey } from "@/config/contentModules";
+import {
+  CONTENT_MODULES,
+  FILTER_NONE,
+  type ContentModule,
+  type ContentModuleKey,
+  type ContentReference,
+} from "@/config/contentModules";
 import { getContentForm } from "@/config/contentForms";
 import { findCollectionSchema, queryContentsForEntities } from "@/lib/services/wixMultilingual";
 
@@ -111,14 +117,78 @@ function toRow(mod: ContentModule, item: WixDataItem, base: string): ContentRow 
   };
 }
 
-function buildFilter(mod: ContentModule, search: string): Record<string, unknown> {
+function buildFilter(mod: ContentModule, search: string, filters: Record<string, string> = {}): Record<string, unknown> {
+  const parts: Record<string, unknown>[] = [];
   const q = search.trim();
-  if (!q) return {};
-  const parts = mod.searchFields.map((field) => ({ [field]: { $contains: q } }));
-  return parts.length === 1 ? parts[0] : { $or: parts };
+  if (q) {
+    const any = mod.searchFields.map((field) => ({ [field]: { $contains: q } }));
+    parts.push(any.length === 1 ? any[0] : { $or: any });
+  }
+  // Only the module's own filters, so a URL can't filter on arbitrary fields.
+  for (const f of mod.filters ?? []) {
+    const value = filters[f.field];
+    if (!value) continue;
+    parts.push(value === FILTER_NONE ? { [f.field]: { $exists: false } } : { [f.field]: { $eq: value } });
+  }
+  if (parts.length === 0) return {};
+  return parts.length === 1 ? parts[0] : { $and: parts };
 }
 
-type ListOptions = { search?: string; page?: number; pageSize?: number; websiteUrl: string };
+type ListOptions = {
+  search?: string;
+  /** Module filter field → value (FILTER_NONE: field empty). */
+  filters?: Record<string, string>;
+  page?: number;
+  pageSize?: number;
+  websiteUrl: string;
+};
+
+export interface ReferenceOption {
+  id: string;
+  label: string;
+}
+
+/** Items of a referenced collection as picker options (at most 1000). */
+export async function listReferenceOptions(ref: ContentReference): Promise<ReferenceOption[]> {
+  const out: ReferenceOption[] = [];
+  for (let offset = 0; offset < 1000; offset += 100) {
+    const res = (await wixDataFetch("items/query", {
+      dataCollectionId: ref.collectionId,
+      query: { sort: [{ fieldName: ref.sortField ?? ref.labelField, order: "ASC" }], paging: { limit: 100, offset } },
+    })) as WixQueryResponse;
+    const items = res.dataItems ?? [];
+    for (const it of items) {
+      const id = String(it.data?._id ?? it.id ?? "");
+      if (id) out.push({ id, label: toText(it.data?.[ref.labelField]) || id });
+    }
+    if (items.length < 100) break;
+  }
+  return out;
+}
+
+/** Replaces REFERENCE column IDs with the referenced items' names. */
+async function resolveRefColumns(mod: ContentModule, rows: ContentRow[]): Promise<void> {
+  for (const col of mod.columns ?? []) {
+    if (!col.ref) continue;
+    const ref = col.ref;
+    const ids = [...new Set(rows.map((r) => r.columns[col.field]).filter(Boolean))];
+    if (ids.length === 0) continue;
+    try {
+      const res = (await wixDataFetch("items/query", {
+        dataCollectionId: ref.collectionId,
+        query: { filter: { _id: { $hasSome: ids } }, paging: { limit: 100 } },
+      })) as WixQueryResponse;
+      const names = new Map((res.dataItems ?? []).map((it) => [String(it.data?._id ?? it.id), toText(it.data?.[ref.labelField])]));
+      for (const row of rows) {
+        const id = row.columns[col.field];
+        if (id) row.columns[col.field] = names.get(id) || id;
+      }
+    } catch (err) {
+      // IDs stay visible; the list still works.
+      console.error(`[wixContent] ${ref.collectionId} names not read:`, (err as Error).message);
+    }
+  }
+}
 
 function absoluteUrl(u: unknown): string | null {
   if (!u || typeof u !== "object") return null;
@@ -272,15 +342,15 @@ export async function listContentItems(mod: ContentModule, opts: ListOptions): P
   const res = (await wixDataFetch("items/query", {
     dataCollectionId: mod.collectionId,
     query: {
-      filter: buildFilter(mod, opts.search ?? ""),
-      sort: [{ fieldName: mod.sort.field, order: mod.sort.order }],
+      filter: buildFilter(mod, opts.search ?? "", opts.filters),
+      sort: [mod.sort, ...(mod.thenSort ?? [])].map((s) => ({ fieldName: s.field, order: s.order })),
       paging: { limit: pageSize, offset: (page - 1) * pageSize },
     },
     returnTotalCount: true,
   })) as WixQueryResponse;
 
   const rows = (res.dataItems ?? []).map((item) => toRow(mod, item, opts.websiteUrl));
-  const notice = await fillTranslationColumn(mod, rows);
+  const [notice] = await Promise.all([fillTranslationColumn(mod, rows), resolveRefColumns(mod, rows)]);
   return { rows, total: res.pagingMetadata?.total ?? 0, notice };
 }
 

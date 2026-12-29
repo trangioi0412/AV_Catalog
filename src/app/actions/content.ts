@@ -77,6 +77,7 @@ const UPLOAD_FOLDERS: Record<string, string> = {
   news: "Content/News",
   solutions: "Content/Solutions",
   fields: "Content/Fields",
+  services: "Content/Services",
   projects: "Content/Projects",
   events: "Content/Events",
 };

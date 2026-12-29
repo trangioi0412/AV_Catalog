@@ -72,7 +72,8 @@ const OVERVIEW: NavItem = { href: "/", icon: LayoutDashboard, label: "Tổng qua
  * under it, so everything about products is in "Sản phẩm", everything about
  * brands in "Brand", and so on. Adding a tool to a module adds it here.
  */
-const moduleGroups: ModuleGroup[] = CONTENT_MODULES.map((m) => ({
+// Sub-areas (`parent`) sit under their parent's group as one of its tools.
+const moduleGroups: ModuleGroup[] = CONTENT_MODULES.filter((m) => !m.parent).map((m) => ({
   id: m.key,
   label: m.label,
   icon: m.icon,
