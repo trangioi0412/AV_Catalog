@@ -1,9 +1,12 @@
 /**
  * POST /api/content/ai-write
  * ─────────────────────────────────────────────────────────────────────────────
- * kind "post" (default): drafts a Tin tức post with the local Ollama model (see
- * articleWriter.ts), optionally from attached photos, and returns it as editor
- * blocks. kind "event": reads poster images / notes into event form values.
+ * The editor's AI writer (see articleWriter.ts: GPT with AV_WRITE_SECRET, else
+ * Ollama), optionally from attached photos:
+ *   kind "post" (default): drafts a Tin tức post, returned as editor blocks.
+ *   kind "event": reads poster images / notes into event form values.
+ *   kind "fields": writes the Vietnamese text fields of a Giải pháp / Dịch vụ /
+ *                  Dự án item (fields chosen from contentForms.ts aiFillFields).
  * Writes nothing to Wix: the client puts the result into the form, and the
  * editor reviews and saves it as usual.
  *
@@ -24,10 +27,14 @@ import {
   isArticleWriterConfigured,
   writeArticle,
   writeEvent,
+  writeFields,
+  type AiFieldSpec,
 } from "@/lib/services/articleWriter";
+import { AI_FILL_MODULES, aiFillFields, formFields, getContentForm, translationKeys } from "@/config/contentForms";
+import { getContentModule } from "@/config/contentModules";
 
 export const runtime = "nodejs";
-// One Ollama generation; a long article on a 9B model can take minutes.
+// One AI generation; a long article on a self-hosted 9B model can take minutes.
 export const maxDuration = 300; // Vercel Hobby plan max (1–300s)
 
 // The client shrinks each image to ~1280px JPEG (a few hundred KB); this cap
@@ -54,6 +61,27 @@ const eventSchema = z
   .object({ kind: z.literal("event"), notes: z.string().max(6000).optional(), images })
   .refine((r) => (r.images?.length ?? 0) > 0 || (r.notes?.trim().length ?? 0) >= 10, "image or notes");
 
+const fieldsSchema = z
+  .object({
+    kind: z.literal("fields"),
+    module: z.enum(AI_FILL_MODULES),
+    /** Field keys to write (the editor leaves out locked ones); default: all AI-fillable fields. */
+    keys: z.array(z.string().max(100)).max(50).optional(),
+    /** Current string values of the form, as context. */
+    current: z.record(z.string().max(100), z.string().max(6000)).optional(),
+    notes: z.string().max(6000).optional(),
+    keywords: z.string().max(300).optional(),
+    tone: z.enum(ARTICLE_TONES),
+    images,
+  })
+  .refine(
+    (r) =>
+      (r.images?.length ?? 0) > 0 ||
+      (r.notes?.trim().length ?? 0) >= 10 ||
+      Object.values(r.current ?? {}).some((v) => v.trim().length >= 3),
+    "image, notes or existing content"
+  );
+
 function noStore(json: unknown, init?: ResponseInit) {
   const res = NextResponse.json(json, init);
   res.headers.set("Cache-Control", "no-store");
@@ -65,7 +93,10 @@ export async function POST(req: NextRequest) {
   if (denied) return denied;
 
   if (!isArticleWriterConfigured()) {
-    return noStore({ error: "Chưa cấu hình Ollama (thiếu OLLAMA_BASE_URL).", code: "NOT_CONFIGURED" }, { status: 503 });
+    return noStore(
+      { error: "Chưa cấu hình AI viết bài (thiếu AV_WRITE_SECRET hoặc OLLAMA_BASE_URL).", code: "NOT_CONFIGURED" },
+      { status: 503 }
+    );
   }
 
   let body: unknown;
@@ -74,9 +105,44 @@ export async function POST(req: NextRequest) {
   } catch {
     return noStore({ error: "Dữ liệu gửi lên không hợp lệ." }, { status: 400 });
   }
-  const isEvent = (body as { kind?: unknown } | null)?.kind === "event";
+  const kind = (body as { kind?: unknown } | null)?.kind;
+  const isEvent = kind === "event";
 
   try {
+    if (kind === "fields") {
+      const parsed = fieldsSchema.safeParse(body);
+      if (!parsed.success) {
+        return noStore({ error: "Thêm ảnh, nhập thông tin (ít nhất 10 ký tự) hoặc điền sẵn vài trường, rồi thử lại." }, { status: 400 });
+      }
+      const req = parsed.data;
+      const form = getContentForm(req.module);
+      if (!form) return noStore({ error: "Mục nội dung không hỗ trợ AI." }, { status: 400 });
+      const wanted = req.keys ? new Set(req.keys) : null;
+      const fields: AiFieldSpec[] = aiFillFields(form)
+        .filter((f) => !wanted || wanted.has(f.key))
+        .map((f) => ({ key: f.key, label: f.label, type: f.type as AiFieldSpec["type"], maxLength: f.maxLength, help: f.help }));
+      if (fields.length === 0) return noStore({ error: "Không có trường nào để AI viết." }, { status: 400 });
+      // Context: labelled current values of the text and fixed-choice fields (not reference ids, images or links).
+      const english = translationKeys(form);
+      const context: Record<string, string> = {};
+      for (const f of formFields(form)) {
+        const v = req.current?.[f.key]?.trim();
+        const usable = f.type === "text" || f.type === "textarea" || f.type === "richtext" || (f.type === "select" && !f.reference);
+        if (v && usable && !english.has(f.key)) context[f.label] = v;
+      }
+      const values = await writeFields({
+        module: req.module,
+        moduleLabel: getContentModule(req.module)?.label ?? req.module,
+        fields,
+        context,
+        notes: req.notes,
+        keywords: req.keywords,
+        tone: req.tone,
+        images: req.images,
+      });
+      return noStore({ values, model: getArticleWriterModel() });
+    }
+
     if (isEvent) {
       const parsed = eventSchema.safeParse(body);
       if (!parsed.success) {

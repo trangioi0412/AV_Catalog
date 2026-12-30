@@ -1,13 +1,102 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   articleToBlocks,
   buildArticlePrompt,
   buildEventPrompt,
+  buildFieldsPrompt,
+  getArticleWriterModel,
+  getArticleWriterProvider,
   parseArticleResponse,
   parseEventResponse,
+  parseFieldsResponse,
+  writeFields,
   ArticleWriterError,
+  type AiFieldSpec,
 } from "./articleWriter";
 import { blocksToRicos } from "@/lib/utils/contentValues";
+import { aiFillFields, getContentForm } from "@/config/contentForms";
+
+describe("AI writer provider", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("uses GPT with AV_WRITE_SECRET and the gpt-6.2-sol model by default", () => {
+    vi.stubEnv("ARTICLE_AI_PROVIDER", "");
+    vi.stubEnv("ARTICLE_AI_GPT_MODEL", "");
+    vi.stubEnv("AV_WRITE_SECRET", "sk-test");
+    expect(getArticleWriterProvider()).toBe("gpt");
+    expect(getArticleWriterModel()).toBe("gpt-6.2-sol");
+  });
+
+  it("sends the writer key, model and images to OpenAI", async () => {
+    vi.stubEnv("ARTICLE_AI_PROVIDER", "");
+    vi.stubEnv("ARTICLE_AI_GPT_MODEL", "");
+    vi.stubEnv("AV_WRITE_SECRET", "sk-writer");
+    vi.stubEnv("CHATBOX_GPT_SECRET", "sk-chat");
+    const fetchMock = vi.fn(async () =>
+      Response.json({ choices: [{ message: { content: '{"title":"Phòng họp A"}' }, finish_reason: "stop" }] })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const values = await writeFields({
+      module: "projects",
+      moduleLabel: "Dự án",
+      fields: [{ key: "title", label: "Tên dự án", type: "text" }],
+      tone: "professional",
+      notes: "Phòng họp cho khách hàng A",
+      images: ["QUJD"],
+    });
+    expect(values).toEqual({ title: "Phòng họp A" });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://api.openai.com/v1/chat/completions");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer sk-writer");
+    const sent = JSON.parse(init.body as string);
+    expect(sent.model).toBe("gpt-6.2-sol");
+    expect(sent.messages[0].content[1].image_url.url).toBe("data:image/jpeg;base64,QUJD");
+  });
+});
+
+describe("fields (Giải pháp / Dịch vụ / Dự án)", () => {
+  const fields: AiFieldSpec[] = [
+    { key: "title", label: "Tên", type: "text", maxLength: 10 },
+    { key: "describe", label: "Mô tả", type: "textarea" },
+    { key: "keyOutcomes", label: "Kết quả", type: "richtext" },
+  ];
+
+  it("keeps known keys, flattens single-line fields, cuts to the limit", () => {
+    const raw = JSON.stringify({
+      title: "**Phòng họp**\nhybrid lớn",
+      describe: "Đoạn 1.\n\n\n\nĐoạn 2.",
+      keyOutcomes: "- Ý 1\n\n- Ý 2",
+      other: "bỏ",
+    });
+    expect(parseFieldsResponse(raw, fields)).toEqual({
+      title: "Phòng họp",
+      describe: "Đoạn 1.\n\nĐoạn 2.",
+      keyOutcomes: "Ý 1\nÝ 2",
+    });
+  });
+
+  it("rejects answers with no usable field", () => {
+    expect(() => parseFieldsResponse('{"title": ""}', fields)).toThrow(ArticleWriterError);
+    expect(() => parseFieldsResponse("nope", fields)).toThrow(ArticleWriterError);
+  });
+
+  it("lists every field key in the prompt", () => {
+    const prompt = buildFieldsPrompt({ module: "solutions", moduleLabel: "Giải pháp", fields, tone: "news", context: { "Lĩnh vực": "Giáo dục" } });
+    for (const f of fields) expect(prompt).toContain(`"${f.key}"`);
+    expect(prompt).toContain("Lĩnh vực: Giáo dục");
+  });
+
+  it("offers only the Vietnamese text fields, never the slug", () => {
+    const keys = aiFillFields(getContentForm("services")!).map((f) => f.key);
+    expect(keys).toContain("tongQuan");
+    expect(keys).not.toContain("slug");
+    expect(keys.some((k) => k.endsWith("En"))).toBe(false);
+    expect(aiFillFields(getContentForm("projects")!, ["title"]).map((f) => f.key)).not.toContain("title");
+  });
+});
 
 describe("parseArticleResponse", () => {
   it("cleans markdown and splits paragraphs", () => {

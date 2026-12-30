@@ -1,10 +1,12 @@
 "use client";
 
 /**
- * AI helper of the editor, through /api/content/ai-write (local Ollama):
- *   kind "post"  — "Viết bằng AI" for Tin tức: drafts title, excerpt and body,
- *                  from a topic and/or attached photos.
- *   kind "event" — "Điền bằng AI" for Sự kiện: reads a poster into the form.
+ * AI helper of the editor, through /api/content/ai-write (GPT, or Ollama):
+ *   kind "post"   — "Viết bằng AI" for Tin tức: drafts title, excerpt and body,
+ *                   from a topic and/or attached photos.
+ *   kind "event"  — "Điền bằng AI" for Sự kiện: reads a poster into the form.
+ *   kind "fields" — "Viết bằng AI" for Giải pháp / Dịch vụ / Dự án: writes the
+ *                   item's Vietnamese text fields from notes and/or photos.
  * Images are shrunk in the browser before upload. Nothing is saved; the
  * result only fills the form (and, if asked, the first image becomes the
  * cover through the editor's normal upload).
@@ -38,13 +40,29 @@ export interface AiDraft {
 /** Event form values; "" where the poster said nothing. */
 export type AiEventFields = Record<"title" | "shortDescription" | "startDate" | "endDate" | "locationName" | "address", string>;
 
-export type AiResult = { kind: "post"; draft: AiDraft } | { kind: "event"; fields: AiEventFields };
+export type AiResult =
+  | { kind: "post"; draft: AiDraft }
+  | { kind: "event"; fields: AiEventFields }
+  | { kind: "fields"; values: Record<string, string> };
+
+/** Kind "fields": which item and fields the AI writes. */
+export interface AiFieldsTarget {
+  module: string;
+  /** Field keys to write, in form order. */
+  keys: string[];
+  /** Their labels, shown in the dialog. */
+  labels: string[];
+  /** The form's current string values (context for the AI; tells which fields are filled). */
+  current: () => Record<string, string>;
+}
 
 export interface AiApplyOptions {
   /** Post: replace the body, or append after it. */
   mode: "replace" | "append";
   /** Post: also fill the title and excerpt. */
   fillMeta: boolean;
+  /** Fields: also replace fields that already have content. */
+  overwrite: boolean;
   /** Use this attached image as the cover / event image. */
   coverFile?: File;
 }
@@ -91,12 +109,15 @@ async function toBase64Jpeg(file: File): Promise<string> {
 
 export function AiWriteDialog({
   kind,
+  target,
   hasContent,
   canSetCover,
   disabled,
   onApply,
 }: {
-  kind: "post" | "event";
+  kind: "post" | "event" | "fields";
+  /** Required for kind "fields". */
+  target?: AiFieldsTarget;
   /** Post: the body already has text or media, so offer replace or append. */
   hasContent: boolean;
   /** The form has an editable image field the first picture can go to. */
@@ -105,7 +126,9 @@ export function AiWriteDialog({
   onApply: (result: AiResult, options: AiApplyOptions) => void;
 }) {
   const isEvent = kind === "event";
+  const isFields = kind === "fields";
   const [open, setOpen] = useState(false);
+  const [overwrite, setOverwrite] = useState(false);
   const [topic, setTopic] = useState("");
   const [notes, setNotes] = useState("");
   const [keywords, setKeywords] = useState("");
@@ -155,7 +178,14 @@ export function AiWriteDialog({
 
   async function generate() {
     setError(null);
-    if (isEvent ? picked.length === 0 && notes.trim().length < 10 : picked.length === 0 && topic.trim().length < 3) {
+    const current = isFields ? (target?.current() ?? {}) : {};
+    const hasCurrent = Object.values(current).some((v) => v.trim().length >= 3);
+    if (isFields && !target) return;
+    if (isFields && picked.length === 0 && notes.trim().length < 10 && !hasCurrent) {
+      setError("Thêm ảnh, nhập thông tin (ít nhất 10 ký tự) hoặc điền sẵn vài trường.");
+      return;
+    }
+    if (!isFields && (isEvent ? picked.length === 0 && notes.trim().length < 10 : picked.length === 0 && topic.trim().length < 3)) {
       setError(isEvent ? "Thêm ảnh poster hoặc nhập thông tin sự kiện." : "Nhập chủ đề (ít nhất 3 ký tự) hoặc thêm ảnh.");
       return;
     }
@@ -164,17 +194,25 @@ export function AiWriteDialog({
     setBusy(true);
     try {
       const images = await Promise.all(picked.map((p) => toBase64Jpeg(p.file)));
-      const body = isEvent ? { kind, notes, images } : { kind, topic, notes, keywords, tone, length, images };
+      let body: object;
+      if (isFields) body = { kind, module: target!.module, keys: target!.keys, current, notes, keywords, tone, images };
+      else if (isEvent) body = { kind, notes, images };
+      else body = { kind, topic, notes, keywords, tone, length, images };
       const res = await fetch("/api/content/ai-write", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-      const data = (await res.json().catch(() => ({}))) as Partial<AiDraft> & { fields?: AiEventFields; error?: string };
+      const data = (await res.json().catch(() => ({}))) as Partial<AiDraft> & {
+        fields?: AiEventFields;
+        values?: Record<string, string>;
+        error?: string;
+      };
       let result: AiResult | null = null;
+      if (isFields && data.values) result = { kind: "fields", values: data.values };
       if (isEvent && data.fields) result = { kind: "event", fields: data.fields };
-      if (!isEvent && Array.isArray(data.blocks)) {
+      if (kind === "post" && Array.isArray(data.blocks)) {
         result = { kind: "post", draft: { title: data.title ?? "", excerpt: data.excerpt ?? "", blocks: data.blocks } };
       }
       if (!res.ok || !result) {
@@ -184,23 +222,23 @@ export function AiWriteDialog({
       onApply(result, {
         mode: hasContent ? mode : "replace",
         fillMeta,
+        overwrite,
         coverFile: canSetCover && useCover ? picked[0]?.file : undefined,
       });
-      toast.success(
-        isEvent
-          ? "AI đã điền thông tin sự kiện. Kiểm tra lại ngày giờ và địa điểm trước khi lưu."
-          : "AI đã viết xong bản nháp. Đọc lại và kiểm tra thông tin trước khi lưu."
-      );
+      let done = "AI đã viết xong bản nháp. Đọc lại và kiểm tra thông tin trước khi lưu.";
+      if (isEvent) done = "AI đã điền thông tin sự kiện. Kiểm tra lại ngày giờ và địa điểm trước khi lưu.";
+      if (isFields) done = "AI đã điền nội dung. Đọc lại và kiểm tra thông tin trước khi lưu.";
+      toast.success(done);
       setOpen(false);
     } catch (err) {
-      if ((err as Error).name !== "AbortError") setError((err as Error).message || "Không gọi được AI. Kiểm tra máy chủ Ollama.");
+      if ((err as Error).name !== "AbortError") setError((err as Error).message || "Không gọi được AI.");
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
       setBusy(false);
     }
   }
 
-  let submitLabel = isEvent ? "Điền form" : "Viết bài";
+  let submitLabel = isEvent ? "Điền form" : isFields ? "Viết nội dung" : "Viết bài";
   if (busy) submitLabel = isEvent ? "Đang đọc…" : "Đang viết…";
 
   return (
@@ -213,11 +251,13 @@ export function AiWriteDialog({
       </DialogTrigger>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>{isEvent ? "Điền sự kiện từ ảnh bằng AI" : "Viết bài bằng AI"}</DialogTitle>
+          <DialogTitle>{isEvent ? "Điền sự kiện từ ảnh bằng AI" : isFields ? "Viết nội dung bằng AI" : "Viết bài bằng AI"}</DialogTitle>
           <DialogDescription>
             {isEvent
-              ? "AI (Ollama) đọc poster / thư mời và điền tên, thời gian, địa điểm vào form. Chưa lưu gì lên Wix cho đến khi bạn bấm Lưu."
-              : "AI (Ollama) soạn tiêu đề, đoạn trích và nội dung tiếng Việt từ chủ đề và/hoặc ảnh. Chưa lưu gì lên Wix cho đến khi bạn bấm Lưu."}
+              ? "AI đọc poster / thư mời và điền tên, thời gian, địa điểm vào form. Chưa lưu gì lên Wix cho đến khi bạn bấm Lưu."
+              : isFields
+                ? `AI viết nội dung tiếng Việt cho: ${target?.labels.join(", ") ?? ""}. Chưa lưu gì lên Wix cho đến khi bạn bấm Lưu.`
+                : "AI soạn tiêu đề, đoạn trích và nội dung tiếng Việt từ chủ đề và/hoặc ảnh. Chưa lưu gì lên Wix cho đến khi bạn bấm Lưu."}
           </DialogDescription>
         </DialogHeader>
 
@@ -281,12 +321,12 @@ export function AiWriteDialog({
             {canSetCover && picked.length > 0 && (
               <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm">
                 <Checkbox checked={useCover} disabled={busy} onCheckedChange={(c) => setUseCover(c === true)} />
-                Dùng ảnh đầu tiên làm {isEvent ? "ảnh sự kiện" : "ảnh bìa"} (tải lên Wix Media)
+                Dùng ảnh đầu tiên làm {isEvent ? "ảnh sự kiện" : isFields ? "ảnh chính" : "ảnh bìa"} (tải lên Wix Media)
               </label>
             )}
           </div>
 
-          {!isEvent && (
+          {kind === "post" && (
             <div className="space-y-2">
               <Label htmlFor="ai-topic">Chủ đề</Label>
               <Input
@@ -311,7 +351,11 @@ export function AiWriteDialog({
               maxLength={6000}
               aria-describedby="ai-notes-help"
               placeholder={
-                isEvent ? "VD: giờ mở cửa, đơn vị tổ chức… nếu poster không ghi." : "Sản phẩm, hãng, dự án, số liệu, sự kiện… mỗi ý một dòng."
+                isEvent
+                  ? "VD: giờ mở cửa, đơn vị tổ chức… nếu poster không ghi."
+                  : isFields
+                    ? "Khách hàng, nhu cầu, thiết bị, hãng, quy mô, kết quả… mỗi ý một dòng."
+                    : "Sản phẩm, hãng, dự án, số liệu, sự kiện… mỗi ý một dòng."
               }
               className={TEXTAREA}
               onChange={(e) => setNotes(e.target.value)}
@@ -354,6 +398,7 @@ export function AiWriteDialog({
                     </SelectContent>
                   </Select>
                 </div>
+                {!isFields && (
                 <div className="space-y-2">
                   <Label htmlFor="ai-length">Độ dài</Label>
                   <Select value={length} disabled={busy} onValueChange={setLength}>
@@ -369,9 +414,17 @@ export function AiWriteDialog({
                     </SelectContent>
                   </Select>
                 </div>
+                )}
               </div>
 
-              {hasContent && (
+              {isFields && (
+                <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm">
+                  <Checkbox checked={overwrite} disabled={busy} onCheckedChange={(c) => setOverwrite(c === true)} />
+                  Ghi đè cả các trường đã có nội dung (bỏ chọn: chỉ điền trường đang trống)
+                </label>
+              )}
+
+              {!isFields && hasContent && (
                 <fieldset className="space-y-2">
                   <legend className="text-sm font-medium">Nội dung hiện có</legend>
                   <div className="flex flex-col gap-2 sm:flex-row sm:gap-6">
@@ -398,10 +451,12 @@ export function AiWriteDialog({
                 </fieldset>
               )}
 
-              <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm">
-                <Checkbox checked={fillMeta} disabled={busy} onCheckedChange={(c) => setFillMeta(c === true)} />
-                Điền luôn tiêu đề và đoạn trích
-              </label>
+              {!isFields && (
+                <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm">
+                  <Checkbox checked={fillMeta} disabled={busy} onCheckedChange={(c) => setFillMeta(c === true)} />
+                  Điền luôn tiêu đề và đoạn trích
+                </label>
+              )}
             </>
           )}
 
@@ -412,7 +467,7 @@ export function AiWriteDialog({
           )}
           {busy && (
             <p aria-live="polite" className="text-sm text-muted-foreground">
-              {isEvent ? "Đang đọc ảnh… có thể mất 1–2 phút." : "Đang viết… có thể mất 1–3 phút tuỳ độ dài và số ảnh."}
+              {isEvent ? "Đang đọc ảnh… có thể mất 1–2 phút." : "Đang viết… có thể mất đến vài phút tuỳ độ dài và số ảnh."}
             </p>
           )}
         </form>

@@ -1,23 +1,29 @@
 /**
  * articleWriter.ts
  * ─────────────────────────────────────────────────────────────────────────────
- * Drafts a blog post (Tin tức), or reads an event poster into the event form,
- * with a self-hosted Ollama model (vision models also read attached images). The editor
- * gives a topic, optional notes and keywords; the model answers with a title,
- * an excerpt and sections of plain-text paragraphs, which are turned into the
+ * The editor's AI writer: drafts a blog post (Tin tức), reads an event poster
+ * into the event form (Sự kiện), or fills the text fields of a Giải pháp /
+ * Dịch vụ / Dự án item. The editor gives a topic or notes, optional keywords
+ * and images; the model answers with JSON, which for posts is turned into the
  * editor's content blocks (see ricosToBlocks in contentValues.ts). Nothing is
- * saved here: the draft lands in the form and a person reviews it first.
+ * saved here: the result lands in the form and a person reviews it first.
  *
- * The model has no internet access, so the prompt forbids inventing figures,
- * customers, dates, prices or quotes that are not in the notes.
+ * Provider (ARTICLE_AI_PROVIDER, "gpt" or "ollama"): GPT (OpenAI) when
+ * AV_WRITE_SECRET is set — the writer's own key, separate from the chat box's
+ * CHATBOX_GPT_SECRET — else the self-hosted Ollama server. Models:
+ * ARTICLE_AI_GPT_MODEL (default gpt-6.2-sol) and ARTICLE_AI_MODEL (Ollama).
  *
- * Same Ollama call shape as catalogAiFixOllama.ts: JSON-schema constrained
- * output, `think: false`, an explicit num_ctx.
+ * The prompt gives the model no sources beyond the notes and images, so it
+ * forbids inventing figures, customers, dates, prices or quotes.
+ *
+ * Ollama calls: JSON-schema constrained output, `think: false`, an explicit
+ * num_ctx (same shape as catalogAiFixOllama.ts).
  *
  * Server-only: never import this from a Client Component.
  */
 
 import { stripCodeFence } from "./translationProvider";
+import { OpenAiError, openAiJson } from "./openaiJson";
 import type { ContentBlock } from "@/lib/utils/contentValues";
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL;
@@ -25,6 +31,7 @@ const OLLAMA_API_KEY = process.env.OLLAMA_API_KEY;
 // OLLAMA_MODEL is the translation model (e.g. translategemma), which cannot
 // write articles, so it is deliberately not a fallback here.
 const ARTICLE_AI_MODEL = process.env.ARTICLE_AI_MODEL || process.env.CATALOG_AI_REVIEW_MODEL || "qwen3.5:9b";
+const DEFAULT_GPT_MODEL = "gpt-6.2-sol";
 // Below Vercel Hobby's 300s request cap, so a slow model fails cleanly.
 const ARTICLE_AI_TIMEOUT_MS = Number(process.env.ARTICLE_AI_TIMEOUT_MS) || 280000;
 const ARTICLE_AI_NUM_CTX = Number(process.env.ARTICLE_AI_NUM_CTX) || 16384;
@@ -84,12 +91,35 @@ export class ArticleWriterError extends Error {
   }
 }
 
+export type ArticleWriterProvider = "gpt" | "ollama";
+
+/** The writer's own OpenAI key (AV_WRITE_SECRET; AV_Write_Secret also accepted). */
+function writerGptKey(): string | undefined {
+  return (process.env.AV_WRITE_SECRET ?? process.env.AV_Write_Secret)?.trim() || undefined;
+}
+
+/** The writer's OpenAI key and model, or null without AV_WRITE_SECRET (also used by the editor's "Dịch từ tiếng Việt"). */
+export function getWriterOpenAi(): { apiKey: string; model: string } | null {
+  const apiKey = writerGptKey();
+  return apiKey ? { apiKey, model: process.env.ARTICLE_AI_GPT_MODEL?.trim() || DEFAULT_GPT_MODEL } : null;
+}
+
+export function getArticleWriterProvider(): ArticleWriterProvider | null {
+  const forced = process.env.ARTICLE_AI_PROVIDER?.trim().toLowerCase();
+  if (forced === "gpt" || forced === "ollama") return forced;
+  if (writerGptKey()) return "gpt";
+  if (OLLAMA_BASE_URL) return "ollama";
+  return null;
+}
+
 export function isArticleWriterConfigured(): boolean {
-  return Boolean(OLLAMA_BASE_URL);
+  return getArticleWriterProvider() !== null;
 }
 
 export function getArticleWriterModel(): string {
-  return ARTICLE_AI_MODEL;
+  return getArticleWriterProvider() === "gpt"
+    ? process.env.ARTICLE_AI_GPT_MODEL?.trim() || DEFAULT_GPT_MODEL
+    : ARTICLE_AI_MODEL;
 }
 
 const TONE_TEXT: Record<ArticleTone, string> = {
@@ -229,8 +259,50 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   }
 }
 
-/** One schema-constrained Ollama generation; returns the raw JSON text and why it stopped. */
+/** One JSON generation with the configured provider; returns the raw JSON text and why it stopped ("length" = cut off). */
 async function generateJson(
+  prompt: string,
+  schema: object,
+  images: string[] | undefined,
+  temperature: number
+): Promise<{ text: string; doneReason?: string }> {
+  const provider = getArticleWriterProvider();
+  if (!provider) {
+    throw new ArticleWriterError("Chưa cấu hình AI viết bài (thiếu AV_WRITE_SECRET hoặc OLLAMA_BASE_URL).", "NOT_CONFIGURED");
+  }
+  return provider === "gpt" ? gptJson(prompt, images, temperature) : ollamaJson(prompt, schema, images, temperature);
+}
+
+/** OpenAI JSON mode: the prompts spell out the exact JSON shape, so no schema is sent. */
+async function gptJson(
+  prompt: string,
+  images: string[] | undefined,
+  temperature: number
+): Promise<{ text: string; doneReason?: string }> {
+  const apiKey = writerGptKey();
+  if (!apiKey) throw new ArticleWriterError("AV_WRITE_SECRET chưa được cấu hình.", "NOT_CONFIGURED");
+  const model = getArticleWriterModel();
+  try {
+    const { text, finishReason } = await openAiJson({
+      apiKey,
+      model,
+      prompt,
+      images,
+      temperature,
+      timeoutMs: ARTICLE_AI_TIMEOUT_MS,
+    });
+    return { text, doneReason: finishReason };
+  } catch (err) {
+    if (!(err instanceof OpenAiError)) throw err;
+    if (err.code === "TIMEOUT") throw new ArticleWriterError(err.message, "TIMEOUT");
+    if (err.code === "EMPTY") throw new ArticleWriterError(err.message, "INVALID_RESPONSE");
+    const noVision = images?.length && /image|vision/i.test(err.message) ? ` Model ${model} có thể không đọc được ảnh.` : "";
+    throw new ArticleWriterError(`${err.message}${noVision}`, "UPSTREAM_ERROR");
+  }
+}
+
+/** One schema-constrained Ollama generation. */
+async function ollamaJson(
   prompt: string,
   schema: object,
   images: string[] | undefined,
@@ -279,7 +351,7 @@ async function generateJson(
   return { text: json.response, doneReason: json.done_reason };
 }
 
-/** Asks Ollama for one article draft. */
+/** Asks the AI for one article draft. */
 export async function writeArticle(req: ArticleRequest): Promise<ArticleDraft> {
   const { text, doneReason } = await generateJson(buildArticlePrompt(req), ARTICLE_SCHEMA, req.images, 0.6);
   try {
@@ -386,4 +458,126 @@ export function parseEventResponse(raw: string): EventDraft {
 export async function writeEvent(req: EventRequest): Promise<EventDraft> {
   const { text } = await generateJson(buildEventPrompt(req), EVENT_SCHEMA, req.images, 0.1);
   return parseEventResponse(text);
+}
+
+// ─── Giải pháp / Dịch vụ / Dự án: fill an item's text fields ───────────────
+
+/** A text field the model may fill (see aiFillFields in contentForms.ts). */
+export interface AiFieldSpec {
+  key: string;
+  label: string;
+  type: "text" | "textarea" | "richtext";
+  maxLength?: number;
+  help?: string;
+}
+
+export interface FieldsRequest {
+  /** Content module key (solutions, services, serviceContent, projects…). */
+  module: string;
+  moduleLabel: string;
+  fields: AiFieldSpec[];
+  /** Other values of the item already in the form (label → value), as context. */
+  context?: Record<string, string>;
+  notes?: string;
+  keywords?: string;
+  tone: ArticleTone;
+  images?: string[];
+}
+
+/** What one item of each module is, in the prompt's words. */
+const MODULE_BRIEF: Record<string, string> = {
+  solutions:
+    "một GIẢI PHÁP nghe nhìn trọn gói cho một lĩnh vực / loại không gian (phòng họp, hội trường, lớp học, nhà thờ, khách sạn…): vấn đề khách hàng gặp, thiết bị đa hãng dùng trong giải pháp, kết quả mang lại",
+  services: "một trang DỊCH VỤ của AVS-TEK (tư vấn, thiết kế, lắp đặt, bảo trì… hệ thống nghe nhìn)",
+  serviceContent:
+    "một MỤC NỘI DUNG trên trang dịch vụ: một bước quy trình, một gói dịch vụ, một câu hỏi thường gặp, một điểm mạnh… (xem phần \"Phần\" trong thông tin hiện có)",
+  projects: "một DỰ ÁN / công trình AVS-TEK đã triển khai: khách hàng, nhu cầu, giải pháp và thiết bị đã lắp, kết quả",
+};
+
+const FIELD_TEXT_LIMIT = 3000;
+
+function fieldsSchema(fields: AiFieldSpec[]): object {
+  return {
+    type: "object",
+    properties: Object.fromEntries(fields.map((f) => [f.key, { type: "string" }])),
+    required: fields.map((f) => f.key),
+  };
+}
+
+export function buildFieldsPrompt(req: FieldsRequest): string {
+  const notes = req.notes?.trim();
+  const keywords = req.keywords?.trim();
+  const imageCount = req.images?.length ?? 0;
+  const context = Object.entries(req.context ?? {}).filter(([, v]) => v.trim());
+  const brief = MODULE_BRIEF[req.module] ?? `một mục "${req.moduleLabel}" trên website`;
+  const fieldLines = req.fields
+    .map((f) => {
+      const kind =
+        f.type === "text"
+          ? "một dòng"
+          : f.type === "richtext"
+            ? "nhiều đoạn / ý, MỖI đoạn hoặc ý trên MỘT dòng riêng (ngăn bằng \\n)"
+            : "đoạn văn, có thể nhiều dòng";
+      const max = f.maxLength ?? FIELD_TEXT_LIMIT;
+      return `- "${f.key}" — ${f.label} (${kind}, tối đa ${max} ký tự)${f.help ? `. Ghi chú: ${f.help}` : ""}`;
+    })
+    .join("\n");
+  const example = `{${req.fields.map((f) => `"${f.key}": "..."`).join(", ")}}`;
+  return `Bạn là biên tập viên nội dung của AVS-TEK, công ty cung cấp và tích hợp giải pháp nghe nhìn (Audio Visual) tại Việt Nam. Hãy viết nội dung tiếng Việt cho ${brief}, thuộc mục "${req.moduleLabel}" của website công ty.
+${imageCount ? `\nCó ${imageCount} ảnh đính kèm. Quan sát kỹ và dùng những gì THẤY RÕ trong ảnh (chữ, logo hãng, thiết bị, không gian) làm nguồn thông tin. Không đoán tên người, tên khách hàng hay số liệu không đọc được rõ.\n` : ""}${context.length ? `\nThông tin hiện có của mục này:\n${context.map(([k, v]) => `- ${k}: ${v.slice(0, 1500)}`).join("\n")}\n` : ""}${notes ? `\nThông tin / ý chính từ người nhập (nguồn DUY NHẤT cho các chi tiết cụ thể${imageCount ? " ngoài ảnh" : ""}):\n${notes}\n` : ""}${keywords ? `\nTừ khoá SEO cần dùng tự nhiên: ${keywords}\n` : ""}
+Giọng văn: ${TONE_TEXT[req.tone]}.
+
+Các trường cần viết:
+${fieldLines}
+
+QUY TẮC BẮT BUỘC:
+- TUYỆT ĐỐI KHÔNG bịa số liệu, thông số kỹ thuật, giá, ngân sách, tên khách hàng, địa điểm, ngày tháng, tên hãng hay mã model không có trong thông tin ở trên hoặc trong ảnh. Trường nào chỉ điền được bằng chi tiết cụ thể (ngân sách, địa điểm, thương hiệu, khách hàng…) mà không có căn cứ thì để chuỗi rỗng "".
+- Giữ nguyên tên hãng, mã model và thuật ngữ kỹ thuật phổ biến (HDMI, DSP, 4K, PoE…).
+- Văn bản thuần: KHÔNG dùng Markdown (không **, #, bảng, emoji).
+- Meta title dưới 60 ký tự; meta description 120–160 ký tự (nếu có các trường này).
+- Nội dung các trường không lặp lại nguyên văn nhau.
+
+Trả lời DUY NHẤT một JSON object có đúng các khoá trên:
+${example}`;
+}
+
+/** Validates the model's field values: known keys only, plain text, within each field's limit. */
+export function parseFieldsResponse(raw: string, fields: AiFieldSpec[]): Record<string, string> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripCodeFence(raw));
+  } catch {
+    throw new ArticleWriterError("AI trả về JSON không hợp lệ.", "INVALID_RESPONSE");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ArticleWriterError("AI trả về dữ liệu không đúng dạng.", "INVALID_RESPONSE");
+  }
+  const obj = parsed as Record<string, unknown>;
+  const values: Record<string, string> = {};
+  for (const f of fields) {
+    const v = obj[f.key];
+    if (typeof v !== "string") continue;
+    let text = plain(v);
+    text = f.type === "text" ? text.replace(/\s*\n+\s*/g, " ") : text.replace(/\n{3,}/g, "\n\n");
+    if (f.type === "richtext") text = text.replace(/\n{2,}/g, "\n");
+    text = text.slice(0, f.maxLength ?? FIELD_TEXT_LIMIT).trim();
+    if (text) values[f.key] = text;
+  }
+  if (Object.keys(values).length === 0) {
+    throw new ArticleWriterError("AI không trả về nội dung cho trường nào.", "INVALID_RESPONSE");
+  }
+  return values;
+}
+
+/** Writes values for the given text fields of one item. */
+export async function writeFields(req: FieldsRequest): Promise<Record<string, string>> {
+  const { text, doneReason } = await generateJson(buildFieldsPrompt(req), fieldsSchema(req.fields), req.images, 0.5);
+  try {
+    return parseFieldsResponse(text, req.fields);
+  } catch (err) {
+    if (doneReason === "length") {
+      throw new ArticleWriterError("AI hết token giữa chừng: bớt ảnh hoặc thông tin rồi thử lại.", "INVALID_RESPONSE");
+    }
+    throw err;
+  }
 }

@@ -2,10 +2,12 @@
  * POST /api/content/translate
  * ─────────────────────────────────────────────────────────────────────────────
  * Vietnamese → English for the editor's "Dịch từ tiếng Việt" button (English
- * half of a news article). Translates a small batch of text fields with the
- * configured translation provider (translationProvider.ts: Ollama first). The
- * client splits a whole article into batches so one request stays well under
- * the 300s limit. Writes nothing; the result only fills the form.
+ * half of a news article or item). Translates a small batch of text fields with
+ * GPT on the content writer's key (AV_WRITE_SECRET, model ARTICLE_AI_GPT_MODEL,
+ * default gpt-6.2-sol); without that key, with the configured translation
+ * provider (translationProvider.ts). The client splits a whole article into
+ * batches so one request stays well under the 300s limit. Writes nothing; the
+ * result only fills the form.
  *
  * Editor role. `proxy.ts` excludes `/api/*` from its route protection, so the
  * session is re-checked here.
@@ -14,7 +16,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authorizeRequest } from "@/lib/auth/guard";
-import { getTranslationProvider, TranslationProviderError } from "@/lib/services/translationProvider";
+import { getWriterOpenAi } from "@/lib/services/articleWriter";
+import {
+  createOpenAiTranslationProvider,
+  getTranslationProvider,
+  TranslationProviderError,
+} from "@/lib/services/translationProvider";
 
 export const runtime = "nodejs";
 export const maxDuration = 300; // Vercel Hobby plan max (1–300s)
@@ -53,7 +60,9 @@ export async function POST(req: NextRequest) {
   if (Object.keys(fields).length === 0) return noStore({ fields: {}, warnings: [] });
 
   try {
-    const result = await getTranslationProvider().translate({ fields, sourceLocale: "vi", targetLocale: "en" });
+    const writer = getWriterOpenAi();
+    const provider = writer ? createOpenAiTranslationProvider(writer.apiKey, writer.model) : getTranslationProvider();
+    const result = await provider.translate({ fields, sourceLocale: "vi", targetLocale: "en" });
     return noStore({ fields: result.fields, warnings: result.warnings });
   } catch (err) {
     if (err instanceof TranslationProviderError) {

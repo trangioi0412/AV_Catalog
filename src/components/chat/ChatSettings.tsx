@@ -346,7 +346,7 @@ export function ChatSettings() {
             <StatusRow
               ok={ai.configured}
               label="Mô hình AI"
-              detail={ai.configured ? `${ai.provider === "ollama" ? "Ollama" : "Gemini"} · ${ai.model}` : "Chưa cấu hình: đặt GEMINI_API_KEY trên server."}
+              detail={ai.configured ? `${ai.provider === "gpt" ? "GPT" : ai.provider === "ollama" ? "Ollama" : "Gemini"} · ${ai.model}` : "Chưa cấu hình: đặt CHATBOX_GPT_SECRET trên server."}
             />
             <StatusRow
               ok={ai.aiAutoReply && !!connected}

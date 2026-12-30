@@ -3,11 +3,14 @@
  * Server-only. Prompts and checks live in src/lib/utils/chatAdvisor.ts; the
  * catalog comes from src/lib/services/productCatalog.ts.
  *
- * Provider (CHAT_AI_PROVIDER, "gemini" or "ollama"): Gemini when
- * GEMINI_API_KEY is set, else Ollama. Production uses Gemini because Vercel
- * cannot reach the self-hosted Ollama server; Ollama serves local testing.
- * Models: CHAT_AI_MODEL (Gemini, default gemini-3.5-flash) and
- * CHAT_AI_OLLAMA_MODEL (default CATALOG_AI_REVIEW_MODEL, then qwen3.5:9b).
+ * Provider (CHAT_AI_PROVIDER, "gpt", "gemini" or "ollama"): GPT (OpenAI) when
+ * CHATBOX_GPT_SECRET is set, else Gemini when GEMINI_API_KEY is set, else
+ * Ollama. CHATBOX_GPT_SECRET is the chat box's own OpenAI key, separate from
+ * the content writer's AV_WRITE_SECRET. Vercel cannot reach the self-hosted
+ * Ollama server; Ollama serves local testing.
+ * Models: CHAT_AI_GPT_MODEL (GPT, default gpt-6-luna), CHAT_AI_MODEL (Gemini,
+ * default gemini-3.5-flash) and CHAT_AI_OLLAMA_MODEL (default
+ * CATALOG_AI_REVIEW_MODEL, then qwen3.5:9b).
  */
 
 import { GoogleGenAI } from "@google/genai";
@@ -26,9 +29,12 @@ import {
 } from "@/lib/utils/chatAdvisor";
 import { searchProducts, type ProductDoc } from "@/lib/utils/productSearch";
 import { getProductCatalog } from "@/lib/services/productCatalog";
+import { openAiJson } from "@/lib/services/openaiJson";
 
+const DEFAULT_GPT_MODEL = "gpt-6-luna";
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash";
 const DEFAULT_OLLAMA_MODEL = "qwen3.5:9b";
+const GPT_TIMEOUT_MS = 25_000;
 const GEMINI_TIMEOUT_MS = 25_000;
 const OLLAMA_TIMEOUT_MS = 90_000;
 const OLLAMA_NUM_CTX = 16384;
@@ -42,11 +48,17 @@ export class AdvisorError extends Error {
   }
 }
 
-export type AdvisorProvider = "gemini" | "ollama";
+export type AdvisorProvider = "gpt" | "gemini" | "ollama";
+
+/** The chat box's own OpenAI key. */
+function chatGptKey(): string | undefined {
+  return process.env.CHATBOX_GPT_SECRET?.trim() || undefined;
+}
 
 export function getChatAdvisorProvider(): AdvisorProvider | null {
   const forced = process.env.CHAT_AI_PROVIDER?.trim().toLowerCase();
-  if (forced === "gemini" || forced === "ollama") return forced;
+  if (forced === "gpt" || forced === "gemini" || forced === "ollama") return forced;
+  if (chatGptKey()) return "gpt";
   if (process.env.GEMINI_API_KEY) return "gemini";
   if (process.env.OLLAMA_BASE_URL) return "ollama";
   return null;
@@ -57,7 +69,9 @@ export function isChatAdvisorConfigured(): boolean {
 }
 
 export function getChatAdvisorModel(): string {
-  return getChatAdvisorProvider() === "ollama"
+  const provider = getChatAdvisorProvider();
+  if (provider === "gpt") return process.env.CHAT_AI_GPT_MODEL?.trim() || DEFAULT_GPT_MODEL;
+  return provider === "ollama"
     ? process.env.CHAT_AI_OLLAMA_MODEL?.trim() || process.env.CATALOG_AI_REVIEW_MODEL?.trim() || DEFAULT_OLLAMA_MODEL
     : process.env.CHAT_AI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
 }
@@ -74,6 +88,16 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+const PROVIDER_LABEL: Record<AdvisorProvider, string> = { gpt: "GPT", gemini: "Gemini", ollama: "Ollama" };
+
+async function gptJson(prompt: string): Promise<string> {
+  const apiKey = chatGptKey();
+  if (!apiKey) throw new AdvisorError("Chưa cấu hình CHATBOX_GPT_SECRET.");
+  // JSON mode: the prompts spell out the exact JSON shape to return.
+  const { text } = await openAiJson({ apiKey, model: getChatAdvisorModel(), prompt, temperature: 0.2, timeoutMs: GPT_TIMEOUT_MS });
+  return text;
 }
 
 let gemini: GoogleGenAI | null = null;
@@ -122,14 +146,15 @@ async function ollamaJson(prompt: string, schema: object): Promise<string> {
 
 async function generateJson(prompt: string, schema: object): Promise<string> {
   const provider = getChatAdvisorProvider();
-  if (!provider) throw new AdvisorError("Chưa cấu hình AI: cần GEMINI_API_KEY hoặc OLLAMA_BASE_URL.");
+  if (!provider) throw new AdvisorError("Chưa cấu hình AI: cần CHATBOX_GPT_SECRET, GEMINI_API_KEY hoặc OLLAMA_BASE_URL.");
   try {
+    if (provider === "gpt") return await gptJson(prompt);
     return provider === "gemini" ? await geminiJson(prompt, schema) : await ollamaJson(prompt, schema);
   } catch (err) {
     if (err instanceof AdvisorError) throw err;
     const message = (err as Error).message ?? String(err);
     const credits = /prepayment credits are depleted|"code":\s*402/i.test(message) ? " (tài khoản Gemini đã hết tiền trả trước)" : "";
-    throw new AdvisorError(`Lỗi khi gọi ${provider === "gemini" ? "Gemini" : "Ollama"}${credits}: ${message}`.slice(0, 400));
+    throw new AdvisorError(`Lỗi khi gọi ${PROVIDER_LABEL[provider]}${credits}: ${message}`.slice(0, 400));
   }
 }
 

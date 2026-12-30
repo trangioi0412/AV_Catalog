@@ -480,3 +480,33 @@ export function getContentForm(key: ContentModuleKey): ContentForm | undefined {
 export function formFields(form: ContentForm): FormField[] {
   return form.sections.flatMap((s) => s.fields);
 }
+
+/**
+ * Areas whose editor offers "Viết bằng AI" for the item's text fields (Tin tức
+ * and Sự kiện have their own AI modes: article body, poster reading).
+ */
+export const AI_FILL_MODULES = ["solutions", "services", "serviceContent", "projects"] as const;
+export type AiFillModule = (typeof AI_FILL_MODULES)[number];
+
+export function isAiFillModule(key: string): key is AiFillModule {
+  return (AI_FILL_MODULES as readonly string[]).includes(key);
+}
+
+/** Never written by AI: page addresses. */
+const AI_SKIP_KEYS = new Set(["slug"]);
+
+/**
+ * Vietnamese text fields the AI may write: text / textarea / richtext, not
+ * the English translation fields (those have "Dịch từ tiếng Việt") and not
+ * `exclude` (e.g. locked fields).
+ */
+export function aiFillFields(form: ContentForm, exclude: readonly string[] = []): FormField[] {
+  const english = translationKeys(form);
+  return formFields(form).filter(
+    (f) =>
+      (f.type === "text" || f.type === "textarea" || f.type === "richtext") &&
+      !english.has(f.key) &&
+      !AI_SKIP_KEYS.has(f.key) &&
+      !exclude.includes(f.key)
+  );
+}

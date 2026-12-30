@@ -30,13 +30,13 @@
 
 import { GoogleGenAI } from "@google/genai";
 import { AV_GLOSSARY_TERMS } from "@/config/translation-glossary";
+import { OpenAiError, openAiJson } from "./openaiJson";
 
 // gemini-2.5-pro was retired ("no longer available to new users" per the API's own
 // 404 response) — verified live that gemini-3.1-pro-preview is Google's current
 // replacement (resolves; gemini-2.5-pro 404s with this exact suggestion).
 const GEMINI_MODEL = "gemini-3.1-pro-preview";
 const GPT_MODEL = process.env.GPT_MODEL || "gpt-4o";
-const OPENAI_API_URL = "https://api.openai.com/v1/chat/completions";
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || "llama3.1";
 // A "json" field mapping (e.g. a long FAQ/spec list) flattens every string leaf into ONE
 // request, and Gemini 2.5 Pro's schema-constrained JSON mode can take a while on a large
@@ -344,7 +344,10 @@ export class GeminiTranslationProvider implements TranslationProvider {
 }
 
 export class OpenAiTranslationProvider implements TranslationProvider {
-  constructor(private readonly apiKey: string) {}
+  constructor(
+    private readonly apiKey: string,
+    private readonly model: string = GPT_MODEL
+  ) {}
 
   async translate(input: TranslationRequest): Promise<TranslationResult> {
     const requestedKeys = Object.keys(input.fields);
@@ -365,44 +368,25 @@ export class OpenAiTranslationProvider implements TranslationProvider {
     const nonEmptyKeys = Object.keys(nonEmptyFields);
     const prompt = buildPrompt({ ...input, fields: nonEmptyFields });
 
-    let response: Response;
+    // openAiJson drops `temperature` for models that only accept the default.
+    let rawText: string;
     try {
-      response = await withTimeout(
-        fetch(OPENAI_API_URL, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${this.apiKey}`,
-          },
-          body: JSON.stringify({
-            model: GPT_MODEL,
-            temperature: 0.2,
-            response_format: { type: "json_object" },
-            messages: [{ role: "user", content: prompt }],
-          }),
-        }),
-        TRANSLATE_TIMEOUT_MS
-      );
+      ({ text: rawText } = await openAiJson({
+        apiKey: this.apiKey,
+        model: this.model,
+        prompt,
+        temperature: 0.2,
+        timeoutMs: TRANSLATE_TIMEOUT_MS,
+      }));
     } catch (err) {
-      if (err instanceof TranslationProviderError) throw err;
-      throw new TranslationProviderError(
-        `Translation provider request failed: ${err instanceof Error ? err.message : String(err)}`,
-        "UPSTREAM_ERROR"
-      );
-    }
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      if (response.status === 429) {
-        throw new TranslationProviderError("Translation provider rate limit reached.", "RATE_LIMITED");
+      if (!(err instanceof OpenAiError)) throw err;
+      if (err.code === "TIMEOUT") throw new TranslationProviderError("Translation request timed out.", "TIMEOUT");
+      if (err.code === "EMPTY") {
+        throw new TranslationProviderError("Translation provider returned an empty response.", "INVALID_RESPONSE");
       }
-      throw new TranslationProviderError(`Translation provider request failed: ${response.status} ${text}`, "UPSTREAM_ERROR");
-    }
-
-    const json = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
-    const rawText = json.choices?.[0]?.message?.content;
-    if (!rawText) {
-      throw new TranslationProviderError("Translation provider returned an empty response.", "INVALID_RESPONSE");
+      // 429 is also how OpenAI reports an exhausted balance: keep its message, it says which.
+      if (err.status === 429) throw new TranslationProviderError(err.message, "RATE_LIMITED");
+      throw new TranslationProviderError(`Translation provider request failed: ${err.message}`, "UPSTREAM_ERROR");
     }
 
     const result = parseTranslationResponse(rawText, nonEmptyKeys);
@@ -711,6 +695,11 @@ function buildProvider(kind: TranslationProviderKind, model?: string): Translati
     provider = new GeminiTranslationProvider(process.env.GEMINI_API_KEY);
   }
   return new LengthDriftGuardProvider(provider);
+}
+
+/** A GPT provider with its own key and model (e.g. the content writer's AV_WRITE_SECRET), with the length-drift check. */
+export function createOpenAiTranslationProvider(apiKey: string, model: string): TranslationProvider {
+  return new LengthDriftGuardProvider(new OpenAiTranslationProvider(apiKey, model));
 }
 
 let cachedProvider: TranslationProvider | null = null;

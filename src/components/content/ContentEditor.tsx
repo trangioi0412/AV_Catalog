@@ -17,7 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import type { ContentForm, FormField, FormSection } from "@/config/contentForms";
+import { aiFillFields, isAiFillModule, type ContentForm, type FormField, type FormSection } from "@/config/contentForms";
 import {
   blocksHaveContent,
   convertFields,
@@ -31,7 +31,7 @@ import {
 import { saveContentAction, uploadContentImageAction } from "@/app/actions/content";
 import { ItemActions, type ContentSourceKind } from "./ItemActions";
 import { BlocksField } from "./BlocksField";
-import { AiWriteDialog, type AiApplyOptions, type AiDraft, type AiResult } from "./AiWriteDialog";
+import { AiWriteDialog, type AiApplyOptions, type AiDraft, type AiFieldsTarget, type AiResult } from "./AiWriteDialog";
 import { TranslateButton } from "./TranslateButton";
 
 export interface ContentEditorProps {
@@ -420,13 +420,30 @@ export function ContentEditor(props: ContentEditorProps) {
     for (const [key, v] of Object.entries(updates)) update(key, v);
   }
 
-  // AI writing: forms with a block body (Tin tức).
+  // AI writing: forms with a block body (Tin tức), Sự kiện, and the text
+  // fields of Giải pháp / Dịch vụ / Dự án.
   const bodyField = fields.find((f) => f.type === "blocks");
   const bodyValue = bodyField ? values[bodyField.key] : undefined;
   const body = Array.isArray(bodyValue) ? (bodyValue as ContentBlock[]) : [];
   const bodyHasContent = blocksHaveContent(body);
 
-  const aiKind = bodyField ? "post" : source === "events" ? "event" : null;
+  const aiTextFields = !bodyField && isAiFillModule(moduleKey) ? aiFillFields(form, lockedFields) : [];
+  let aiKind: "post" | "event" | "fields" | null = null;
+  if (bodyField) aiKind = "post";
+  else if (source === "events") aiKind = "event";
+  else if (aiTextFields.length > 0) aiKind = "fields";
+  const aiTarget: AiFieldsTarget | undefined =
+    aiKind === "fields"
+      ? {
+          module: moduleKey,
+          keys: aiTextFields.map((f) => f.key),
+          labels: aiTextFields.map((f) => f.label),
+          current: () =>
+            Object.fromEntries(
+              Object.entries(values).filter((e): e is [string, string] => typeof e[1] === "string" && e[1].trim() !== "")
+            ),
+        }
+      : undefined;
   const coverField = fields.find((f) => f.type === "image" && !lockedFields.includes(f.key));
 
   async function uploadCover(file: File) {
@@ -446,7 +463,15 @@ export function ContentEditor(props: ContentEditorProps) {
 
   function applyAi(result: AiResult, opts: AiApplyOptions) {
     if (result.kind === "post") applyAiDraft(result.draft, opts);
-    else {
+    else if (result.kind === "fields") {
+      const allowed = new Set(aiTextFields.map((f) => f.key));
+      for (const [key, v] of Object.entries(result.values)) {
+        if (!v || !allowed.has(key)) continue;
+        const now = values[key];
+        if (!opts.overwrite && typeof now === "string" && now.trim()) continue;
+        update(key, v);
+      }
+    } else {
       const keys = new Set(fields.map((f) => f.key));
       for (const [key, v] of Object.entries(result.fields)) if (v && keys.has(key)) update(key, v);
     }
@@ -542,6 +567,7 @@ export function ContentEditor(props: ContentEditorProps) {
           {aiKind && canEdit && (
             <AiWriteDialog
               kind={aiKind}
+              target={aiTarget}
               hasContent={bodyHasContent}
               canSetCover={!!coverField}
               disabled={saving}
