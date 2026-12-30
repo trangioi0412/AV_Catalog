@@ -53,7 +53,8 @@ describe("AI writer provider", () => {
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer sk-writer");
     const sent = JSON.parse(init.body as string);
     expect(sent.model).toBe("gpt-6.2-sol");
-    expect(sent.messages[0].content[1].image_url.url).toBe("data:image/jpeg;base64,QUJD");
+    expect(sent.messages[0].content).toMatch(/JSON/);
+    expect(sent.messages[1].content[1].image_url.url).toBe("data:image/jpeg;base64,QUJD");
   });
 });
 

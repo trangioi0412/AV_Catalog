@@ -7,8 +7,9 @@
  * each caller passes its own key and model, so the two are billed and limited
  * separately.
  *
- * The prompt must ask for a JSON object (OpenAI requires the word "JSON" in
- * the messages when response_format is json_object).
+ * OpenAI requires the word "JSON" in the messages when response_format is
+ * json_object, so a system message asking for one JSON object is always sent;
+ * the prompt itself should still describe the JSON shape it wants.
  *
  * Some models accept only the default temperature: when OpenAI rejects the
  * `temperature` parameter, the call is retried once without it, and later
@@ -91,7 +92,11 @@ export async function openAiJson(req: OpenAiJsonRequest): Promise<OpenAiJsonResu
           model: req.model,
           ...(withTemperature ? { temperature: req.temperature } : {}),
           response_format: { type: "json_object" },
-          messages: [{ role: "user", content }],
+          // json_object mode needs the word "JSON" in the messages; not every prompt says it.
+          messages: [
+            { role: "system", content: "Respond with a single valid JSON object only." },
+            { role: "user", content },
+          ],
         }),
         signal: controller.signal,
       });
