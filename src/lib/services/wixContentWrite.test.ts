@@ -35,6 +35,53 @@ beforeEach(() => {
   vi.unstubAllEnvs();
 });
 
+describe("Popup thông báo (CMS DATETIME fields)", () => {
+  const img = "wix:image://v1/p~mv2.png/p.png#originWidth=1920&originHeight=1080";
+
+  it("writes dates as { $date } in UTC and reads them back in Vietnam time", async () => {
+    data.mockResolvedValue({ dataItem: { id: "pop-1" } });
+    await saveItem(
+      mod("popups"),
+      null,
+      { ...newItemValues(mod("popups")), title: "Tết", anhVi: img, batDau: "2026-12-31T00:00", ketThuc: "2027-01-02T23:59" },
+      [],
+      false
+    );
+    const body = data.mock.calls[0][1] as { dataCollectionId: string; dataItem: { data: Record<string, unknown> } };
+    expect(body.dataCollectionId).toBe("popup_thong_bao");
+    expect(body.dataItem.data).toMatchObject({
+      title: "Tết",
+      batTat: true,
+      anhVi: img,
+      batDau: { $date: "2026-12-30T17:00:00.000Z" },
+      ketThuc: { $date: "2027-01-02T16:59:00.000Z" },
+    });
+    expect(body.dataItem.data).not.toHaveProperty("linkEn");
+
+    data.mockReset();
+    data.mockResolvedValue({ dataItem: { data: { title: "Tết", batDau: { $date: "2026-12-30T17:00:00Z" } } } });
+    const item = await getEditableItem(mod("popups"), "pop-1", "");
+    expect(item.values.batDau).toBe("2026-12-31T00:00");
+    expect(item.values.ketThuc).toBe("");
+  });
+
+  it("patches a changed date as { $date } and rejects an end before the start", async () => {
+    data.mockResolvedValue({});
+    await saveItem(mod("popups"), "pop-1", { batDau: "2027-01-01T08:00", ketThuc: "" }, ["batDau"], false);
+    expect(data.mock.calls[0][1]).toMatchObject({
+      patch: { fieldModifications: [{ fieldPath: "batDau", action: "SET_FIELD", setFieldOptions: { value: { $date: "2027-01-01T01:00:00.000Z" } } }] },
+    });
+
+    data.mockReset();
+    const err = await saveItem(mod("popups"), "pop-1", { batDau: "2027-01-02T08:00", ketThuc: "2027-01-01T08:00" }, ["ketThuc"], false).catch(
+      (e) => e
+    );
+    expect(err).toBeInstanceOf(ContentWriteError);
+    expect(err.fieldErrors).toEqual({ ketThuc: "Phải sau thời điểm bắt đầu." });
+    expect(data).not.toHaveBeenCalled();
+  });
+});
+
 describe("CMS collections", () => {
   it("patches only changed fields: SET_FIELD for values, REMOVE_FIELD for cleared ones", async () => {
     data.mockResolvedValue({});
@@ -103,7 +150,7 @@ describe("CMS collections", () => {
 });
 
 describe("Blog (vi/en pairs)", () => {
-  type Post = { id: string; language?: string; translationId?: string; status?: string; title?: string; excerpt?: string; memberId?: string; richContent?: unknown; url?: unknown; hasUnpublishedChanges?: boolean };
+  type Post = { id: string; language?: string; translationId?: string; status?: string; title?: string; excerpt?: string; memberId?: string; richContent?: unknown; url?: unknown; hasUnpublishedChanges?: boolean; media?: unknown };
 
   /** In-memory Wix Blog: answers the calls blog code makes. */
   function fakeBlog(posts: Post[]) {
@@ -165,8 +212,42 @@ describe("Blog (vi/en pairs)", () => {
     expect(bodyOf("POST", "blog/v3/multilingual/draft/new-vi")).toEqual({ language: "en" });
     const en = bodyOf("PATCH", "blog/v3/draft-posts/new-en") as { draftPost: Record<string, unknown>; action: string };
     expect(en.action).toBe("UPDATE");
-    expect(en.draftPost).toMatchObject({ title: "New post", excerpt: "", media: { displayed: true } });
+    expect(en.draftPost).toMatchObject({ title: "New post", excerpt: "" });
+    // No English cover given: the copy keeps the Vietnamese cover Wix copied over.
+    expect(en.draftPost).not.toHaveProperty("media");
     expect((en.draftPost.richContent as { nodes: unknown[] }).nodes).toHaveLength(1);
+  });
+
+  it("gives the English post its own cover when one is set", async () => {
+    vi.stubEnv("WIX_BLOG_MEMBER_ID", "member-1");
+    fakeBlog([]);
+    await saveItem(
+      mod("news"),
+      null,
+      {
+        ...newItemValues(mod("news")),
+        title: "T",
+        titleEn: "E",
+        coverImage: "wix:image://v1/vi~mv2.jpg/vi.jpg#originWidth=1200&originHeight=630",
+        coverImageEn: "wix:image://v1/en~mv2.jpg/en.jpg#originWidth=1000&originHeight=500",
+      },
+      [],
+      false
+    );
+    const viPost = bodyOf("POST", "blog/v3/draft-posts") as { draftPost: Record<string, unknown> };
+    const en = bodyOf("PATCH", "blog/v3/draft-posts/new-en") as { draftPost: Record<string, unknown> };
+    expect(viPost.draftPost.media).toMatchObject({ wixMedia: { image: { id: "vi~mv2.jpg" } } });
+    expect(en.draftPost.media).toMatchObject({ wixMedia: { image: { id: "en~mv2.jpg", width: 1000, height: 500 } } });
+  });
+
+  it("loads each language's own cover", async () => {
+    fakeBlog([
+      { ...pair[0], media: { wixMedia: { image: { id: "vi~mv2.jpg" } } } },
+      { ...pair[1], media: { wixMedia: { image: { id: "en~mv2.jpg" } } } },
+    ]);
+    const item = await getEditableItem(mod("news"), "vi1", "https://s");
+    expect(item.values.coverImage).toBe("https://static.wixstatic.com/media/vi~mv2.jpg");
+    expect(item.values.coverImageEn).toBe("https://static.wixstatic.com/media/en~mv2.jpg");
   });
 
   it("requires the English title and publishes both posts only after both exist", async () => {
@@ -210,14 +291,16 @@ describe("Blog (vi/en pairs)", () => {
     expect(item.values.titleEn).toBe("");
   });
 
-  it("sends each language only its own changed fields; the cover goes to both", async () => {
+  it("sends each language only its own changed fields and its own cover", async () => {
     fakeBlog(pair);
     await saveItem(mod("news"), "vi1", { titleEn: "News 2", coverImage: "" }, ["titleEn", "coverImage"], false);
     expect(bodyOf("PATCH", "blog/v3/draft-posts/vi1")).toEqual({ draftPost: { media: { displayed: false, custom: false } }, action: "UPDATE" });
-    expect(bodyOf("PATCH", "blog/v3/draft-posts/en1")).toEqual({
-      draftPost: { title: "News 2", media: { displayed: false, custom: false } },
-      action: "UPDATE",
-    });
+    expect(bodyOf("PATCH", "blog/v3/draft-posts/en1")).toEqual({ draftPost: { title: "News 2" }, action: "UPDATE" });
+
+    api.mockClear();
+    await saveItem(mod("news"), "vi1", { coverImageEn: "" }, ["coverImageEn"], false);
+    expect(bodyOf("PATCH", "blog/v3/draft-posts/en1")).toEqual({ draftPost: { media: { displayed: false, custom: false } }, action: "UPDATE" });
+    expect(bodyOf("PATCH", "blog/v3/draft-posts/vi1")).toBeUndefined();
   });
 
   it("publishes the untouched language too when saving with publish", async () => {

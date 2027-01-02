@@ -12,6 +12,7 @@
 
 import { wixApiFetch, wixDataFetch, WixServerClientError } from "@/lib/wix/server-client";
 import { transformWixImageUrl, wixImageThumbUrl } from "@/lib/utils";
+import { isoToVnLocal } from "@/lib/utils/contentValues";
 import {
   CONTENT_MODULES,
   FILTER_NONE,
@@ -67,6 +68,12 @@ function toText(value: unknown): string {
   }
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value)) return value.map(toText).filter(Boolean).join(", ");
+  const date = toDate(value);
+  if (date) {
+    // DATETIME column: "dd/mm/yyyy HH:mm", Vietnam time.
+    const local = isoToVnLocal(date);
+    return local ? `${local.slice(8, 10)}/${local.slice(5, 7)}/${local.slice(0, 4)} ${local.slice(11, 16)}` : "";
+  }
   return "";
 }
 

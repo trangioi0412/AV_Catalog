@@ -77,6 +77,8 @@ export interface FormSection {
   translateFrom?: Record<string, string>;
 }
 
+/** Blog: form key of each language's own cover image. */
+export const BLOG_COVER_KEYS = { vi: "coverImage", en: "coverImageEn" } as const;
 /** Blog: form keys of the English post of a vi/en pair → the post field they hold. */
 export const BLOG_EN_KEYS = { titleEn: "title", excerptEn: "excerpt", contentEn: "content" } as const;
 /** Blog: form keys of the Vietnamese post. */
@@ -102,6 +104,8 @@ export interface ContentForm {
    * through the Data API in a secondary locale (WDE0175).
    */
   translations?: { locale: string; keys: Record<string, string> };
+  /** Two "datetime" fields where `end` must not be before `start`. */
+  dateRange?: { start: string; end: string };
 }
 
 /** Form keys of the form that are saved as translations, not on the item itself. */
@@ -422,13 +426,10 @@ export const CONTENT_FORMS: Partial<Record<ContentModuleKey, ContentForm>> = {
     note: "Mỗi tin tức gồm 2 bài trên Wix Blog: tiếng Việt và tiếng Anh. Lưu, public và xoá áp dụng cho cả hai.",
     sections: [
       {
-        title: "Chung",
-        fields: [{ key: "coverImage", label: "Ảnh bìa", type: "image", help: "Dùng cho cả bài tiếng Việt và tiếng Anh." }],
-      },
-      {
         title: "Tiếng Việt",
         pair: true,
         fields: [
+          { key: "coverImage", label: "Ảnh bìa", type: "image", wide: true, help: "Ảnh bìa của bài tiếng Việt." },
           { key: "title", label: "Tiêu đề", type: "text", required: true, maxLength: 200, wide: true },
           { key: "excerpt", label: "Đoạn trích", type: "textarea", maxLength: 500, wide: true, help: "Để trống: Wix tự tạo từ nội dung." },
           {
@@ -445,6 +446,13 @@ export const CONTENT_FORMS: Partial<Record<ContentModuleKey, ContentForm>> = {
         pair: true,
         translateFrom: { titleEn: "title", excerptEn: "excerpt", contentEn: "content" },
         fields: [
+          {
+            key: "coverImageEn",
+            label: "Cover image",
+            type: "image",
+            wide: true,
+            help: "Ảnh bìa của bài tiếng Anh. Để trống khi tạo bài mới: dùng ảnh bìa tiếng Việt.",
+          },
           { key: "titleEn", label: "Title", type: "text", required: true, maxLength: 200, wide: true },
           { key: "excerptEn", label: "Excerpt", type: "textarea", maxLength: 500, wide: true, help: "Để trống: Wix tự tạo từ nội dung." },
           { key: "contentEn", label: "Content", type: "blocks", wide: true },
@@ -467,6 +475,51 @@ export const CONTENT_FORMS: Partial<Record<ContentModuleKey, ContentForm>> = {
           { key: "locationName", label: "Tên địa điểm", type: "text", required: true, maxLength: 200 },
           { key: "address", label: "Địa chỉ", type: "text", maxLength: 500 },
           { key: "mainImage", label: "Ảnh sự kiện", type: "image" },
+        ],
+      },
+    ],
+  },
+
+  popups: {
+    capabilities: CMS_CAPS,
+    note:
+      "Website hiện MỘT popup: popup đang bật, đang trong khoảng Bắt đầu – Kết thúc, có ngày bắt đầu mới nhất. Lưu xong là áp dụng ngay (website có thể chậm tối đa 1 phút). Trang /en dùng phần English; trường English để trống thì dùng bản tiếng Việt.",
+    dateRange: { start: "batDau", end: "ketThuc" },
+    sections: [
+      {
+        title: "Chung",
+        fields: [
+          {
+            key: "title",
+            label: "Tiêu đề (nội bộ)",
+            type: "text",
+            required: true,
+            maxLength: 200,
+            wide: true,
+            help: "Chỉ để nhận biết trong danh sách, không hiện trên website.",
+          },
+          { key: "batTat", label: "Bật popup", type: "boolean", defaultOn: true },
+          { key: "batDau", label: "Bắt đầu hiện", type: "datetime", help: "Để trống: hiện ngay." },
+          { key: "ketThuc", label: "Kết thúc hiện", type: "datetime", help: "Để trống: không tự tắt." },
+        ],
+      },
+      {
+        title: "Tiếng Việt",
+        pair: true,
+        fields: [
+          { key: "anhVi", label: "Ảnh", type: "image", required: true, wide: true },
+          { key: "linkVi", label: "Link khi bấm ảnh", type: "url", wide: true, help: "VD: trang sự kiện. Để trống: bấm ảnh không mở trang nào." },
+          { key: "moTaVi", label: "Mô tả ảnh", type: "textarea", maxLength: 500, wide: true, help: "Văn bản thay thế (alt) cho ảnh." },
+        ],
+      },
+      {
+        title: "English",
+        pair: true,
+        translateFrom: { moTaEn: "moTaVi" },
+        fields: [
+          { key: "anhEn", label: "Image", type: "image", wide: true, help: "Để trống: trang /en dùng ảnh tiếng Việt." },
+          { key: "linkEn", label: "Link", type: "url", wide: true, help: "Để trống: dùng link tiếng Việt." },
+          { key: "moTaEn", label: "Image description", type: "textarea", maxLength: 500, wide: true },
         ],
       },
     ],

@@ -35,6 +35,7 @@ import {
   MessagesSquare,
   Handshake,
   ListChecks,
+  Megaphone,
   type LucideIcon,
 } from "lucide-react";
 
@@ -47,7 +48,8 @@ export type ContentModuleKey =
   | "services"
   | "serviceContent"
   | "projects"
-  | "events";
+  | "events"
+  | "popups";
 
 /** Where the data comes from on Wix: a CMS collection, the Blog app or the Events app. */
 export type ContentSource = "cms" | "blog" | "events";
@@ -366,6 +368,25 @@ export const CONTENT_MODULES: ContentModule[] = [
     },
     sort: { field: "start", order: "DESC" },
     searchFields: ["title"],
+  },
+  {
+    key: "popups",
+    label: "Popup thông báo",
+    description: "Popup ảnh hiện trên toàn website, không gắn với trang nào: sự kiện mới, lịch nghỉ lễ… (collection popup_thong_bao).",
+    icon: Megaphone,
+    source: "cms",
+    collectionId: "popup_thong_bao",
+    status: "live",
+    fields: {
+      title: "title",
+      subtitle: ["moTaVi"],
+      image: "anhVi",
+      date: "batDau",
+      active: "batTat",
+    },
+    columns: [{ field: "ketThuc", label: "Kết thúc hiện" }],
+    sort: { field: "batDau", order: "DESC" },
+    searchFields: ["title", "moTaVi"],
   },
 ];
 

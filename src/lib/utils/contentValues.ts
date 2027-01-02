@@ -398,8 +398,11 @@ export function toFormValue(field: FormField, raw: unknown): FormValue {
     case "faq":
     case "faqJson":
       return toRows(raw, (r) => ({ question: String(r.question ?? ""), answer: String(r.answer ?? "") }));
-    case "datetime":
-      return typeof raw === "string" ? isoToVnLocal(raw) : "";
+    case "datetime": {
+      // Events give ISO strings; CMS DATETIME fields give { $date: ISO }.
+      const iso = raw && typeof raw === "object" && "$date" in raw ? (raw as { $date?: unknown }).$date : raw;
+      return typeof iso === "string" ? isoToVnLocal(iso) : "";
+    }
     case "blocks":
       return ricosToBlocks(raw);
     case "image":

@@ -19,6 +19,7 @@
 import { wixApiFetch, wixDataFetch, WixServerClientError } from "@/lib/wix/server-client";
 import type { ContentModule } from "@/config/contentModules";
 import {
+  BLOG_COVER_KEYS,
   BLOG_EN_KEYS,
   BLOG_VI_KEYS,
   formFields,
@@ -202,6 +203,25 @@ async function cmsGet(mod: ContentModule, form: ContentForm, id: string, website
   };
 }
 
+/** CMS DATETIME fields take { $date: ISO }; a plain ISO string would be stored as text. */
+function cmsDates(form: ContentForm, data: Record<string, unknown>): Record<string, unknown> {
+  for (const f of formFields(form)) {
+    if (f.type === "datetime" && typeof data[f.key] === "string") data[f.key] = { $date: data[f.key] };
+  }
+  return data;
+}
+
+/** `form.dateRange`: the end must not be before the start (both as edited, Vietnam time). */
+function checkDateRange(form: ContentForm, values: FormValues): void {
+  const range = form.dateRange;
+  if (!range) return;
+  const start = values[range.start];
+  const end = values[range.end];
+  if (typeof start === "string" && typeof end === "string" && start && end && end < start) {
+    throw new ContentWriteError("Kiểm tra lại các trường được đánh dấu.", { [range.end]: "Phải sau thời điểm bắt đầu." });
+  }
+}
+
 /** Form keys stored on the item itself (every key but the translation keys). */
 function itemKeys(form: ContentForm, keys: readonly string[]): string[] {
   const tr = translationKeys(form);
@@ -212,8 +232,10 @@ async function cmsCreate(mod: ContentModule, form: ContentForm, values: FormValu
   // Validate both parts before the first write.
   const data = validate(form, values, itemKeys(form, allKeys(form)));
   const translated = validate(form, values, [...translationKeys(form)]);
+  checkDateRange(form, values);
   // Empty optional fields are left out of a new item rather than stored as null.
   for (const k of Object.keys(data)) if (data[k] === null) delete data[k];
+  cmsDates(form, data);
   const res = (await wixDataFetch("items", { dataCollectionId: mod.collectionId, dataItem: { data } })) as WixDataItemResponse;
   const id = res.dataItem?.id ?? (res.dataItem?.data?._id as string | undefined);
   if (!id) throw new ContentWriteError("Wix không trả về ID của mục vừa tạo.");
@@ -233,8 +255,9 @@ async function cmsUpdate(
   dirty: string[]
 ): Promise<string | undefined> {
   const tr = translationKeys(form);
-  const data = validate(form, values, itemKeys(form, dirty));
+  const data = cmsDates(form, validate(form, values, itemKeys(form, dirty)));
   const translated = validate(form, values, dirty.filter((k) => tr.has(k)));
+  checkDateRange(form, values);
   const fieldModifications = Object.entries(data).map(([fieldPath, value]) =>
     value === null ? { fieldPath, action: "REMOVE_FIELD" } : { fieldPath, action: "SET_FIELD", setFieldOptions: { value } }
   );
@@ -294,12 +317,12 @@ function blogCover(post: DraftPost): string {
   return "";
 }
 
-function blogMedia(value: unknown): Record<string, unknown> | null {
+function blogMedia(value: unknown, formKey: string): Record<string, unknown> | null {
   if (typeof value !== "string" || !value) return null;
   const info = parseWixImage(value);
   if (!info) {
     throw new ContentWriteError("Ảnh bìa phải là ảnh trong Wix Media (tải ảnh lên hoặc dán link static.wixstatic.com).", {
-      coverImage: "Chỉ nhận ảnh Wix.",
+      [formKey]: "Chỉ nhận ảnh Wix.",
     });
   }
   return {
@@ -321,13 +344,13 @@ async function blogGetDraft(id: string): Promise<DraftPost> {
 
 // Every article is a Vietnamese post plus its English translation, linked by
 // `translationId` (Wix Multilingual). The editor shows both side by side and
-// every save / publish / delete covers both posts.
+// every save / publish / delete covers both posts. Each post has its own cover
+// image (coverImage / coverImageEn).
 
 type BlogLang = "vi" | "en";
 const BLOG_LANGS: readonly BlogLang[] = ["vi", "en"];
 const BLOG_LANG_KEYS: Record<BlogLang, Record<string, string>> = { vi: BLOG_VI_KEYS, en: BLOG_EN_KEYS };
 const OTHER_LANG: Record<BlogLang, BlogLang> = { vi: "en", en: "vi" };
-const BLOG_COVER_KEY = "coverImage";
 const LANG_NAME: Record<BlogLang, string> = { vi: "tiếng Việt", en: "tiếng Anh" };
 
 interface BlogPair {
@@ -339,9 +362,9 @@ function blogLang(post: DraftPost): BlogLang {
   return post.language === "en" ? "en" : "vi";
 }
 
-/** Form keys one language's post is written from (its own fields plus the shared cover). */
+/** Form keys one language's post is written from (its text fields plus its own cover). */
 function blogKeysOf(lang: BlogLang): string[] {
-  return [...Object.keys(BLOG_LANG_KEYS[lang]), BLOG_COVER_KEY];
+  return [...Object.keys(BLOG_LANG_KEYS[lang]), BLOG_COVER_KEYS[lang]];
 }
 
 /** The post `id` and its translation in the other language, if any. */
@@ -364,9 +387,13 @@ async function blogPair(id: string): Promise<BlogPair> {
 async function blogGet(form: ContentForm, id: string): Promise<EditableItem> {
   const pair = await blogPair(id);
   const main = (pair.vi ?? pair.en)!;
-  const raw: Record<string, unknown> = { [BLOG_COVER_KEY]: blogCover(main) };
+  const raw: Record<string, unknown> = {};
+  // A video cover can't be shown or edited here; locking it keeps a save from replacing it.
+  const lockedFields: string[] = [];
   for (const lang of BLOG_LANGS) {
     const post = pair[lang];
+    raw[BLOG_COVER_KEYS[lang]] = post ? blogCover(post) : "";
+    if (post?.media?.wixMedia?.videoV2) lockedFields.push(BLOG_COVER_KEYS[lang]);
     for (const [key, field] of Object.entries(BLOG_LANG_KEYS[lang])) {
       raw[key] = field === "content" ? (post?.richContent ?? null) : ((post?.[field as "title" | "excerpt"] as string) ?? "");
     }
@@ -380,8 +407,7 @@ async function blogGet(form: ContentForm, id: string): Promise<EditableItem> {
     values: valuesFrom(formFields(form), (k) => raw[k]),
     status: main.status ?? null,
     hasUnpublishedChanges: pending,
-    // A video cover can't be shown or edited here; locking it keeps a save from replacing it.
-    lockedFields: main.media?.wixMedia?.videoV2 ? [BLOG_COVER_KEY] : [],
+    lockedFields,
     url: main.status === "PUBLISHED" ? urlOf(main.url) : null,
   };
 }
@@ -407,7 +433,8 @@ function blogDraftFields(data: Record<string, unknown>, lang: BlogLang): Record<
     if (field === "content") draft.richContent = data[key] ?? { nodes: [] };
     else draft[field] = data[key] ?? "";
   }
-  if (BLOG_COVER_KEY in data) draft.media = blogMedia(data[BLOG_COVER_KEY]) ?? { displayed: false, custom: false };
+  const coverKey = BLOG_COVER_KEYS[lang];
+  if (coverKey in data) draft.media = blogMedia(data[coverKey], coverKey) ?? { displayed: false, custom: false };
   return draft;
 }
 
@@ -449,10 +476,13 @@ async function blogCreate(
   const viId = res.draftPost?.id;
   if (!viId) throw new ContentWriteError("Wix không trả về ID của bài vừa tạo.");
 
+  // The English copy starts with the Vietnamese cover; an empty English cover keeps it.
+  const enData = { ...data };
+  if (!enData[BLOG_COVER_KEYS.en]) delete enData[BLOG_COVER_KEYS.en];
   try {
     const enId = await blogTranslateCopy(viId, "en");
     await wixApiFetch(blogPostPath(enId), "PATCH", {
-      draftPost: blogDraftFields(data, "en"),
+      draftPost: blogDraftFields(enData, "en"),
       action: publish ? "UPDATE_PUBLISH" : "UPDATE",
     });
   } catch (err) {
@@ -475,11 +505,12 @@ async function blogUpdate(form: ContentForm, id: string, values: FormValues, dir
   const plans = BLOG_LANGS.map((lang) => {
     const post = pair[lang];
     // A new translation is copied with the source's cover (image or video), so
-    // the cover is only written when the editor changed it.
+    // its cover is only written when the editor changed it.
     const own = Object.keys(BLOG_LANG_KEYS[lang]);
+    const cover = BLOG_COVER_KEYS[lang];
     const keys = post
       ? dirty.filter((k) => blogKeysOf(lang).includes(k))
-      : [...own, ...(dirty.includes(BLOG_COVER_KEY) ? [BLOG_COVER_KEY] : [])];
+      : [...own, ...(dirty.includes(cover) ? [cover] : [])];
     return { lang, post, data: keys.length > 0 ? validate(form, values, keys) : null };
   });
 
